@@ -242,3 +242,10 @@ IDs/digests and pytest results, then attempt cleanup even after preparation or l
 errors. Local container success SHALL clean up its resources; failures SHALL retain
 them and diagnostics. Host runs SHALL retain IDE infrastructure. Cleanup SHALL
 never adopt or remove another project's resources.
+
+
+### Auth-service compatibility with BZ-167
+
+Follow the HTTP operation audit contract in auth-service specs/auth-service/spec.md for auth-service.login, politics.filter_notes and fga.update_resource. Check exactly one terminal event per attempt, including authentication and decoding failures. Check the original operation, first failing stage, level, kind, status, code, safe message and cause. Distinguish expired JWTs from other refusals and a missing Vault secret from a wrong secret even for identical HTTP responses. Check requested login parameters, verified caller and internal user only when known, note and resource metadata and absence of secrets. Compare the exact request UUID from the body for updates or the transport header for login and filtering. For generated IDs verify a nonzero UUID and equality across available sources.
+
+A successful synchronization returns the resource with its attributes (null when absent). Space creation requires the verified owner and space type, and returns the owner, created and type relationships. An error identifies the resource by type and ID.
