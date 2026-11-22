@@ -249,3 +249,8 @@ never adopt or remove another project's resources.
 Follow the HTTP operation audit contract in auth-service specs/auth-service/spec.md for auth-service.login, politics.filter_notes and fga.update_resource. Check exactly one terminal event per attempt, including authentication and decoding failures. Check the original operation, first failing stage, level, kind, status, code, safe message and cause. Distinguish expired JWTs from other refusals and a missing Vault secret from a wrong secret even for identical HTTP responses. Check requested login parameters, verified caller and internal user only when known, note and resource metadata and absence of secrets. Compare the exact request UUID from the body for updates or the transport header for login and filtering. For generated IDs verify a nonzero UUID and equality across available sources.
 
 A successful synchronization returns the resource with its attributes (null when absent). Space creation requires the verified owner and space type, and returns the owner, created and type relationships. An error identifies the resource by type and ID.
+
+
+### Single-action decisions
+
+Exercise POST /api/v0/decisions/check as a registered bot user against the pinned authorization model and field policy. Check the HTTP outcome, stable reason codes and the requested identity, action and resource. Repeating a request ID creates a new decision, including for a denial. Persisted reasons are independent of whether the HTTP client requested them. A mismatched subject returns 403 and creates no decision. Fixtures own their SQL identities, decision request IDs and graph objects, including cleanup after a failed assertion.
