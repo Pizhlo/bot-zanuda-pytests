@@ -11,7 +11,7 @@ from parameters.auth_service import auth, service_scope as cases
 from src.api_clients.auth_service import AuthServiceV0APIClient
 from src.common import fields
 from src.storages.postgres_client import PostgresClient
-from tests.fixtures import auth_jwt, rabbitmq
+from tests.fixtures import auth_jwt, rabbitmq, service_log as logs
 
 type SetScopes = Callable[[list[str]], dict[str, str]]
 
@@ -44,10 +44,12 @@ def scope_token(
     set_scopes: SetScopes,
     auth_service_v0_api_client: AuthServiceV0APIClient,
     audit_stream: rabbitmq.AuditStream,
+    service_log: logs.ServiceLog | None,
 ) -> str:
     """Проверяет выдачу токена до использования на защищённом маршруте.
 
     Если клиент указал список прав, ответ и JWT должны сохранить его написание и порядок.
+    Аудит различает запрошенные и выданные права даже при отсутствии поля в запросе.
     """
     body = dict(set_scopes(scope_case.registered))
     if scope_case.requested is not None:
@@ -62,6 +64,7 @@ def scope_token(
             raw,
             auth.completed_login(body, scope_case.issued),
             response,
+            service_log,
             body["client_secret"],
         )
     return token

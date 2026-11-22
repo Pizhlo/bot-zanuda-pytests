@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 from assertions.auth_service import assert_login_audit
-from tests.fixtures import auth_jwt, rabbitmq, vault
+from tests.fixtures import auth_jwt, rabbitmq, service_log as logs, vault
 from parameters.auth_service.auth import (
     INVALID_BODY,
     completed_login,
@@ -34,6 +34,7 @@ class TestAuthServiceV0Login:
         self,
         auth_service_v0_api_client: AuthServiceV0APIClient,
         audit_stream: rabbitmq.AuditStream,
+        service_log: logs.ServiceLog | None,
         postgres_client: PostgresClient,
         req: dict[str, str],
         up_sql: str | None,
@@ -74,6 +75,7 @@ class TestAuthServiceV0Login:
                     raw,
                     completed_login(req, expected_fields[fields.SCOPE_FIELD]),
                     response,
+                    service_log,
                     client_secret,
                 )
 
@@ -100,6 +102,7 @@ class TestAuthServiceV0Login:
         self,
         auth_service_v0_api_client: AuthServiceV0APIClient,
         audit_stream: rabbitmq.AuditStream,
+        service_log: logs.ServiceLog | None,
         postgres_client: PostgresClient,
         req: dict[str, str],
         up_sql: str | None,
@@ -133,6 +136,7 @@ class TestAuthServiceV0Login:
                     raw,
                     login_parameters(expected_event, req),
                     response,
+                    service_log,
                     client_secret,
                 )
 
@@ -149,6 +153,7 @@ class TestAuthServiceV0Login:
         self,
         auth_service_v0_api_client: AuthServiceV0APIClient,
         audit_stream: rabbitmq.AuditStream,
+        service_log: logs.ServiceLog | None,
         body: dict[str, str],
         expected_message: str,
         expected_event: audit.AuditMessage,
@@ -167,13 +172,14 @@ class TestAuthServiceV0Login:
         assert expected_message == response.json()[fields.ERROR_FIELD]
         with audit_stream() as raw:
             assert_login_audit(
-                raw, login_parameters(expected_event, body), response
+                raw, login_parameters(expected_event, body), response, service_log
             )
 
     def test_malformed_login(
         self,
         auth_service_v0_api_client: AuthServiceV0APIClient,
         audit_stream: rabbitmq.AuditStream,
+        service_log: logs.ServiceLog | None,
     ) -> None:
         """Тест проверяет аудит входа, когда клиент отправил незаконченный JSON с секретом.
 
@@ -189,4 +195,4 @@ class TestAuthServiceV0Login:
         assert response.status_code == httpx.codes.BAD_REQUEST
         assert response.json() == {"error": "cannot bind request"}
         with audit_stream() as raw:
-            assert_login_audit(raw, INVALID_BODY, response, marker)
+            assert_login_audit(raw, INVALID_BODY, response, service_log, marker)
