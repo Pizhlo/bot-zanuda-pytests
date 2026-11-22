@@ -1,17 +1,19 @@
 """Проверка выданных при входе прав при обращении к защищённым маршрутам."""
 
+import json
+import shlex
 from dataclasses import replace
 
 import httpx
 import pytest
 
-from assertions import auth_service, decisions
+from assertions import auth_service, decision_log, decisions
 from parameters.auth_service import request_audit, service_scope as cases
 from src.api_clients.auth_service import AuthServiceV0APIClient
 from src.common import audit, fields, ids
 from src.models import decision, space
 from tests.fixtures import decision_spaces, owner_request as owners, rabbitmq
-from tests.fixtures import service_scope as scopes
+from tests.fixtures import service_log as logs, service_scope as scopes
 
 SCOPE_CASE = "scope_case"
 
@@ -21,18 +23,22 @@ def test_scope_decision(
     scope_token: str,
     owner_request: owners.OwnerRequest,
     auth_service_v0_api_client: AuthServiceV0APIClient,
+    service_log: logs.ServiceLog | None,
 ) -> None:
     """Тест проверяет чтение пространства с разным регистром bot при выдаче и проверке JWT.
 
     Если имя права совпадает целиком, владелец получает решение allow по связи OpenFGA.
+    В журнале ожидается единственное завершённое решение с тем же UUID.
     """
     actor, body = owner_request
     response = auth_service_v0_api_client.check_decision(
         scope_token, actor.telegram_id, body
     )
-    decisions.assert_decision(
+    granted = decisions.assert_decision(
         response, body, True, decision.DecisionReasonCode.ALLOWED_VIA_FGA_RELATION
     )
+    if service_log is not None:
+        decision_log.completed_for_decision(service_log, granted, scope_token)
 
 
 def filter_personal_note(api: AuthServiceV0APIClient, token: str) -> httpx.Response:
@@ -53,6 +59,7 @@ def filter_personal_note(api: AuthServiceV0APIClient, token: str) -> httpx.Respo
     ids=("mixed-list", "registry-case-change"),
 )
 def test_scope_filter(
+    service_log: logs.ServiceLog | None,
     scope_token: str,
     set_scopes: scopes.SetScopes,
     auth_service_v0_api_client: AuthServiceV0APIClient,
@@ -77,12 +84,19 @@ def test_scope_filter(
     }
     with audit_stream() as raw:
         auth_service.assert_request_audit(raw, None, response, scope_token)
+    assert_completed_request(
+        service_log,
+        response.request.headers["X-Request-ID"],
+        audit.Operation.POLITICS_FILTER_NOTES,
+        scope_token,
+    )
 
 
 @pytest.mark.parametrize(SCOPE_CASE, (cases.ALL_GRANTED,), ids=("omitted",))
 def test_scope_update(
     scope_token: str,
     writer: decision_spaces.SpaceWriter,
+    service_log: logs.ServiceLog | None,
     audit_stream: rabbitmq.AuditStream,
 ) -> None:
     """Тест проверяет синхронизацию общего пространства после входа без поля scope.
@@ -103,6 +117,12 @@ def test_scope_update(
     }
     with audit_stream() as raw:
         auth_service.assert_request_audit(raw, None, response, scope_token)
+    assert_completed_request(
+        service_log,
+        json.loads(response.request.content)[fields.REQUEST_ID_FIELD],
+        audit.Operation.FGA_UPDATE_RESOURCE,
+        scope_token,
+    )
 
 
 @pytest.mark.parametrize((SCOPE_CASE, "current"), cases.DENIED_SCOPES)
@@ -127,3 +147,30 @@ def test_scope_rejected(
     event = request_audit.rejected_client(audit.Operation.POLITICS_FILTER_NOTES, reason)
     with audit_stream() as raw:
         auth_service.assert_request_audit(raw, event, response, scope_token)
+
+
+def assert_completed_request(
+    log: logs.ServiceLog | None, request_id: str, operation: audit.Operation, token: str
+) -> None:
+    """Сверяет единственный итог с UUID защищённой операции, а не соседнего входа.
+
+    При синхронизации UUID тела может отличаться от транспортного UUID записи started.
+    Поэтому проверяется итог по идентификатору, выбранному для конкретного маршрута.
+    """
+    if log is None:
+        return
+    output = log.wait(request_id, "status=completed")
+    auth_service.assert_no_credentials(output, "", token)
+    events = [
+        decision_log.log_fields(shlex.split(line), "=")
+        for line in output.splitlines()
+        if 'msg="audit event"' in line
+        and request_id in line
+        and "status=started" not in line
+    ]
+    assert len(events) == 1
+    event = events[0]
+    assert event[fields.REQUEST_ID_FIELD] == request_id
+    assert (event["operation"], event["status"]) == (operation, audit.Status.COMPLETED)
+    assert "stage:write_response" in event["context"]
+    assert "error_code" not in event

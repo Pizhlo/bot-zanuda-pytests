@@ -70,6 +70,13 @@ def completed_login(body: dict[str, str], scope: str) -> audit.AuditMessage:
     return login_parameters(event, body)
 
 
+REGISTRY_FAILURE = login_failure(
+    "SERVICE_UNAVAILABLE",
+    "identify_client",
+    "Service client registry unavailable",
+    "Service client registry unavailable",
+    (audit.Kind.INFRASTRUCTURE, audit.Level.ERROR),
+)
 UNKNOWN_CLIENT = login_failure(
     audit.ErrorCode.SERVICE_NOT_FOUND,
     "identify_client",
