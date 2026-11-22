@@ -1,9 +1,15 @@
 import logging
-from typing import Any, Callable, ContextManager, Optional
+from typing import Callable
 
+import httpx
 import pytest
 
+from assertions.auth_service import assert_login_audit
+from tests.fixtures import auth_jwt, rabbitmq, vault
 from parameters.auth_service.auth import (
+    INVALID_BODY,
+    completed_login,
+    login_parameters,
     LOGIN_INVALID_BODY_CASES,
     LOGIN_INVALID_REQUEST_CASES,
     LOGIN_SUCCESS_CASES,
@@ -13,9 +19,6 @@ from src.common import audit, fields
 from src.common.server_error_logging import log_internal_server_error
 from src.storages.postgres_client import PostgresClient
 from tests.auth_service.api.v0.auth_login_support import postgres_sql_migration
-from tests.fixtures.auth_jwt import check_token_fields
-from tests.fixtures.vault import LoginSecretBundle
-from assertions.auth_service import assert_audit_payload
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +33,7 @@ class TestAuthServiceV0Login:
     def test_success_basic(  # noqa: WPS211, WPS231
         self,
         auth_service_v0_api_client: AuthServiceV0APIClient,
+        audit_stream: rabbitmq.AuditStream,
         postgres_client: PostgresClient,
         req: dict[str, str],
         up_sql: str | None,
@@ -38,7 +42,9 @@ class TestAuthServiceV0Login:
         expected_status_code: int,
         get_client_secret: Callable[[str], str],
     ) -> None:
-        """Тест на успешные запросы на авторизацию."""
+        """Получает JWT для сервисного клиента по секрету из Vault.
+        Проверяет тип, срок действия, выданный scope и подписанные поля токена.
+        """
         with postgres_sql_migration(postgres_client, up_sql, down_sql):
             assert postgres_client.raw_connection.info is not None
             client_secret = get_client_secret(req["client_id"])
@@ -63,7 +69,15 @@ class TestAuthServiceV0Login:
                 expected_fields[fields.SCOPE_FIELD] == response_data[fields.SCOPE_FIELD]
             )
 
-            check_token_fields(
+            with audit_stream() as raw:
+                assert_login_audit(
+                    raw,
+                    completed_login(req, expected_fields[fields.SCOPE_FIELD]),
+                    response,
+                    client_secret,
+                )
+
+            auth_jwt.check_token_fields(
                 token=response_data["access_token"],
                 expected_fields=expected_fields["token_payload"],
             )
@@ -77,7 +91,7 @@ class TestAuthServiceV0Login:
             "down_sql",
             "login_secret_bundle",
             "expected_status_code",
-            "expected_audit_message",
+            "expected_event",
         ),
         LOGIN_INVALID_REQUEST_CASES,
         indirect=["login_secret_bundle"],
@@ -85,18 +99,22 @@ class TestAuthServiceV0Login:
     def test_invalid_requests(  # noqa: WPS211, WPS231
         self,
         auth_service_v0_api_client: AuthServiceV0APIClient,
+        audit_stream: rabbitmq.AuditStream,
         postgres_client: PostgresClient,
         req: dict[str, str],
         up_sql: str | None,
         down_sql: str | None,
         expected_message: str,
+        expected_event: audit.AuditMessage,
         client_id: str,
         expected_status_code: int,
-        login_secret_bundle: LoginSecretBundle,
-        auth_service_error_messages_from_rabbitmq: ContextManager[Optional[bytes]],
-        expected_audit_message: audit.AuditMessage,
+        login_secret_bundle: vault.LoginSecretBundle,
     ) -> None:
-        """Тест на невалидные запросы на авторизацию."""
+        """Проверяет отказ в выдаче токена при неверных реквизитах, состоянии клиента или параметрах доступа.
+
+        Неизвестный или отключённый клиент, неверный секрет и отсутствие секрета в Vault приводят к 401 Unauthorized.
+        Неподдерживаемый grant_type даёт 400 Bad Request, а попытка получить невыданные права — 403 Forbidden.
+        """
         with postgres_sql_migration(postgres_client, up_sql, down_sql):
             assert postgres_client.raw_connection.info is not None
 
@@ -108,39 +126,67 @@ class TestAuthServiceV0Login:
 
             log_internal_server_error(response, logger, fields.ERROR_FIELD)
 
-            with auth_service_error_messages_from_rabbitmq as rabbitmq_message:
-                message = rabbitmq_message
-            assert_audit_payload(message, expected_audit_message)
-
             assert expected_status_code == response.status_code
             assert expected_message == response.json()[fields.ERROR_FIELD]
+            with audit_stream() as raw:
+                assert_login_audit(
+                    raw,
+                    login_parameters(expected_event, req),
+                    response,
+                    client_secret,
+                )
 
     @pytest.mark.parametrize(  # noqa: WPS211
         (
             "body",
             "expected_message",
             "expected_status_code",
-            "expected_audit_message",
+            "expected_event",
         ),
         LOGIN_INVALID_BODY_CASES,
     )
     def test_invalid_body(  # noqa: WPS211
         self,
         auth_service_v0_api_client: AuthServiceV0APIClient,
-        body: dict[str, Any],
+        audit_stream: rabbitmq.AuditStream,
+        body: dict[str, str],
         expected_message: str,
+        expected_event: audit.AuditMessage,
         expected_status_code: int,
-        expected_audit_message: audit.AuditMessage,
-        auth_service_error_messages_from_rabbitmq: ContextManager[Optional[bytes]],
     ) -> None:
-        """Тест на невалидные запросы на авторизацию."""
+        """Проверяет, как сервис отвечает на неполный запрос о выдаче токена.
+
+        Пустой объект и объект с одним неизвестным полем дают 400 Bad Request. Если переданы секрет и grant_type,
+        но отсутствует идентификатор клиента, сервис отвечает 401 Unauthorized.
+        """
         response = auth_service_v0_api_client.login(body)
 
         log_internal_server_error(response, logger, fields.ERROR_FIELD)
 
-        with auth_service_error_messages_from_rabbitmq as rabbitmq_message:
-            message = rabbitmq_message
-            assert_audit_payload(message, expected_audit_message)
-
         assert expected_status_code == response.status_code
         assert expected_message == response.json()[fields.ERROR_FIELD]
+        with audit_stream() as raw:
+            assert_login_audit(
+                raw, login_parameters(expected_event, body), response
+            )
+
+    def test_malformed_login(
+        self,
+        auth_service_v0_api_client: AuthServiceV0APIClient,
+        audit_stream: rabbitmq.AuditStream,
+    ) -> None:
+        """Тест проверяет аудит входа, когда клиент отправил незаконченный JSON с секретом.
+
+        Если сервис не смог разобрать тело, клиент должен получить 400 Bad Request с сообщением
+        «cannot bind request». В очереди RabbitMQ ожидается одно событие с кодом VALIDATION_FAILED
+        на этапе decode_request и с идентификатором исходного запроса. Секрет из запроса не должен попасть в аудит.
+        """
+        marker = "unparsed-secret-4791"
+        response = auth_service_v0_api_client.login(
+            f'{{"client_secret":"{marker}",'.encode()
+        )
+
+        assert response.status_code == httpx.codes.BAD_REQUEST
+        assert response.json() == {"error": "cannot bind request"}
+        with audit_stream() as raw:
+            assert_login_audit(raw, INVALID_BODY, response, marker)

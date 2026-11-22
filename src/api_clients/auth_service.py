@@ -1,10 +1,12 @@
 from typing import Any
+from uuid import uuid4
 
 from httpx import Response
 
 from src.api_clients.base import APIClient
 from src.config import config
 
+REQUEST_HEADER = "X-Request-ID"
 HEADERS_KEY = "headers"
 JSON_KEY = "json"
 X_TELEGRAM_USER_ID_KEY = "X-Telegram-User-Id"
@@ -35,7 +37,7 @@ class AuthServiceV0APIClient(AuthServiceAPIClient):
         Фильтрует заметки по заданным параметрам.
         """
 
-        kwargs: dict = {HEADERS_KEY: {}}
+        kwargs: dict = {HEADERS_KEY: {REQUEST_HEADER: str(uuid4())}}
 
         if token is not None:
             kwargs[HEADERS_KEY][AUTHORIZATION_KEY] = f"Bearer {token}"
@@ -47,8 +49,16 @@ class AuthServiceV0APIClient(AuthServiceAPIClient):
             kwargs[JSON_KEY] = body
         return self.client.post("/api/v0/auth/notes/filter", **kwargs)
 
-    def login(self, req: dict[str, Any] | None) -> Response:
-        return self.client.post("/api/v0/auth/login", json=req)
+    def login(self, req: dict[str, Any] | bytes | None) -> Response:
+        """Задаёт отдельный X-Request-ID для каждой попытки входа.
+
+        Это позволяет отличить проверяемый запрос от получения JWT при подготовке теста.
+        """
+        path = "/api/v0/auth/login"
+        headers = {REQUEST_HEADER: str(uuid4()), "Content-Type": "application/json"}
+        if isinstance(req, bytes):
+            return self.client.post(path, content=req, headers=headers)
+        return self.client.post(path, json=req, headers=headers)
 
     def update_resource(
         self,
@@ -56,7 +66,7 @@ class AuthServiceV0APIClient(AuthServiceAPIClient):
         token: str | None = None,
         x_telegram_user_id: str | None = None
     ) -> Response:
-        kwargs: dict = {HEADERS_KEY: {}}
+        kwargs: dict = {HEADERS_KEY: {REQUEST_HEADER: str(uuid4())}}
 
         if token is not None:
             kwargs[HEADERS_KEY][AUTHORIZATION_KEY] = f"Bearer {token}"

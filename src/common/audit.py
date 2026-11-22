@@ -1,9 +1,14 @@
 # noqa: WPS202
 from pydantic import BaseModel
 from enum import StrEnum
+from uuid import UUID
 import pytest
 
 AUTH_SERVICE_NAME = "auth-service"
+
+STAGE_FIELD = "stage"
+AUTHENTICATE = "authenticate"
+TOKEN_VERIFICATION_FAILED = "Token verification failed"
 
 # агент для тестов
 TEST_USER_AGENT = "python-httpx/0.28.1"
@@ -119,9 +124,11 @@ def assert_audit_message(expected_audit_message: AuditMessage, real_message: Aud
     assert expected_audit_message.user_id == real_message.user_id, f"invalid user id: expected {expected_audit_message.user_id} but got {real_message.user_id}"
     assert expected_audit_message.message == real_message.message, f"invalid message: expected {expected_audit_message.message} but got {real_message.message}"
     assert expected_audit_message.version == real_message.version, f"invalid version: expected {expected_audit_message.version} but got {real_message.version}"
-
-
-    assert expected_audit_message.version == real_message.version, f"invalid version: expected {expected_audit_message.version} but got {real_message.version}"
+    assert real_message.request_id and UUID(real_message.request_id).int, "invalid request_id"
+    if expected_audit_message.request_id is not None:
+        assert real_message.request_id == expected_audit_message.request_id, "request_id другого запроса"
+    if expected_audit_message.trace_id is not None:
+        assert real_message.trace_id == expected_audit_message.trace_id, "trace_id другого запроса"
 
 def assert_audit_message_context(expected_audit_message: AuditMessage, real_message: AuditMessage) -> None:
     """
