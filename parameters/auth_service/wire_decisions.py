@@ -1,4 +1,4 @@
-"""Невалидные поля JSON, диагностический Telegram ID и scopes сервисного клиента."""
+"""Некорректные поля и ключи JSON в запросах на проверку прав."""
 
 import json
 from enum import Enum
@@ -7,6 +7,7 @@ from uuid import UUID
 
 from parameters.auth_service import decisions as actions
 from src.common import fields
+from src.models.decision import DecisionPayload
 
 
 class Omit(Enum):
@@ -14,12 +15,26 @@ class Omit(Enum):
 
 
 class InvalidField(NamedTuple):
-    """Путь для изменения, входное значение и безопасное ожидание HTTP-ошибки."""
+    """Задаёт изменение поля запроса и ожидаемое сообщение об ошибке.
+
+    Пути к полям действия и ресурса задаются относительно первой проверки.
+    Остальные пути отсчитываются от корня запроса.
+    """
 
     path: str
     supplied: Any
     message: str
     action: str = actions.READ
+
+    @property
+    def per_check(self) -> bool:
+        """Определяет, относится ли поле к действию или ресурсу внутри элемента checks."""
+        return self.path.split(".")[0] in {"action", "resource"}
+
+    @property
+    def expected_message(self) -> str:
+        """Возвращает ожидаемое сообщение об ошибке с префиксом checks[0] для полей действия и ресурса."""
+        return f"checks[0].{self.message}" if self.per_check else self.message
 
 
 def json_member(key: str, member_value: Any) -> str:
@@ -28,7 +43,7 @@ def json_member(key: str, member_value: Any) -> str:
 
 
 class InvalidKey(NamedTuple):
-    """Имена, заменяющие одно поле исходного объекта, и ожидаемая диагностика."""
+    """Задаёт варианты написания одного ключа JSON и ожидаемое место ошибки в запросе."""
 
     field: str
     keys: tuple[str, ...]
@@ -40,9 +55,16 @@ class InvalidKey(NamedTuple):
     def has_body_id(self) -> bool:
         return self.field != fields.REQUEST_ID_FIELD
 
-    def encode(self, body: dict[str, Any]) -> bytes:
-        """Проверяет однозначность места подстановки и отправляет все варианты ключа в одном объекте."""
-        original = (body[self.parent] if self.parent else body)[self.field]
+    def encode(self, body: DecisionPayload) -> bytes:
+        """Возвращает тело запроса в виде байтов JSON с заданными вариантами ключа.
+
+        Проверяет, что исходную пару можно найти однозначно, и заменяет её в готовом
+        тексте JSON. Так в одном объекте сохраняются даже полностью одинаковые ключи.
+        """
+        container = body
+        if self.parent:
+            container = body[fields.CHECKS_FIELD][0][self.parent]
+        original = container[self.field]
         member = json_member(self.field, original)
         replacements = [json_member(key, original) for key in self.keys]
         if self.first_value is not None:
@@ -57,11 +79,15 @@ INVALID_KEYS = (
     InvalidKey(
         fields.NAME_FIELD,
         (fields.NAME_FIELD, fields.NAME_FIELD),
-        "action.name",
+        "checks[0].action.name",
         fields.ACTION_FIELD,
     ),
     InvalidKey(
-        fields.NAME_FIELD, ("NAME", fields.NAME_FIELD), fields.ACTION_FIELD, fields.ACTION_FIELD, "delete"
+        fields.NAME_FIELD,
+        ("NAME", fields.NAME_FIELD),
+        "checks[0].action",
+        fields.ACTION_FIELD,
+        "delete",
     ),
     InvalidKey(
         fields.REQUEST_ID_FIELD,
@@ -74,8 +100,15 @@ INVALID_KEYS = (
         "body",
     ),
 )
-"""Проверяем неканонический регистр, одинаковый повтор и коллизию имён с разными действиями.
-Повтор или вариант регистра идентификатора запроса делает идентификатор тела недостоверным.
+"""Зритель запрашивает проверку права чтения пространства. Неоднозначные ключи
+приводят к HTTP 400 Bad Request с кодом invalid_request и событию об ошибке
+на этапе decode_request в RabbitMQ. Решение не сохраняется.
+
+- Subject вместо subject даёт ошибку корневого объекта body.
+- Два одинаковых ключа name дают ошибку checks[0].action.name. Если NAME и name
+  задают разные действия, ошибка относится к checks[0].action.
+- При повторе request_id или сочетании REQUEST_ID и request_id сервис использует
+  X-Request-ID из заголовка для ответа и аудита и опускает request_id в теле ответа.
 """
 
 
@@ -143,10 +176,13 @@ INVALID_FIELDS = (
         "subject.attributes.telegram_user_id must be a positive decimal int64 without spaces, signs or leading zeros",
     ),
 )
-"""Ошибки после успешной аутентификации, до вычисления решения.
+"""После аутентификации владельца ошибка разбора JSON даёт HTTP 400 Bad Request
+с кодом invalid_request и событие аудита в RabbitMQ с этапом decode_request.
 
-- Обязательные идентификаторы отсутствуют, равны нулю или имеют неверный формат: 400 Bad Request с путём поля.
-- Неполные subject/action/resource, удалённое поле и null: 400 Bad Request с нарушенным ограничением.
-- При обновлении пространства field_mask=null: 400 Bad Request с точной причиной и аудитом decode_request.
-- Тип маски, её элемента, options или диагностического Telegram ID некорректен: 400 Bad Request.
+- Пропущенный, нулевой или некорректный UUID отклоняется. При ошибке request_id
+  для связи с аудитом используется X-Request-ID из заголовка.
+- Для полей действия и ресурса путь начинается с checks[0]. Это относится
+  и к отсутствующим полям, и к null, и к неверному типу маски или её элемента.
+- Ошибки subject, options и диагностического Telegram ID указывают путь от корня.
+  Неизвестное поле обозначается путём объекта, в котором оно обнаружено.
 """

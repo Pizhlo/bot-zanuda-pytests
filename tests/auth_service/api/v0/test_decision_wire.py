@@ -1,14 +1,14 @@
-"""Граница публичного JSON-контракта после аутентификации."""
+"""Проверки разбора JSON в запросах на проверку прав после аутентификации клиента."""
 
 import json
 import uuid
-from typing import Any
 
 import httpx
 import pytest
 
 from assertions.decisions import assert_decision, assert_failed_decision
-from parameters.auth_service import decisions as actions, wire_decisions
+from parameters.auth_service import decisions as actions
+from parameters.auth_service import wire_decisions
 from src.common import fields
 from src.models import decision, space
 from src.storages.postgres_client import PostgresClient
@@ -16,9 +16,14 @@ from tests.fixtures import rabbitmq
 from tests.fixtures.decisions import DecisionClient, new_request_header_id
 
 
-def change_field(body: dict[str, Any], case: wire_decisions.InvalidField) -> None:
-    """Изменяет ровно один атрибут валидного запроса."""
-    parent = body
+def change_field(
+    body: decision.DecisionPayload, case: wire_decisions.InvalidField
+) -> None:
+    """Удаляет или заменяет поле в теле запроса для проверки ошибок разбора JSON.
+
+    Поля действия и ресурса меняет в checks[0], прочие поля ищет от корня запроса.
+    """
+    parent = body[fields.CHECKS_FIELD][0] if case.per_check else body
     *ancestors, field = case.path.split(".")
     for key in ancestors:
         parent = parent.setdefault(key, {})
@@ -61,10 +66,12 @@ def test_invalid_json_field(
     decisions: DecisionClient,
     auth_service_error_messages_from_rabbitmq: rabbitmq.QueueMessage,
 ) -> None:
-    """Проверяет ошибки разбора запроса с пропущенным, неизвестным или некорректным полем JSON.
+    """Проверяет ответ на запрос владельца с пропущенным, неизвестным или некорректным полем JSON.
 
-    Ответ 400 Bad Request описывает нарушенное ограничение без закрытого значения. Событие RabbitMQ относится
-    к той же попытке. Если повреждён сам request_id, идентификатор для корреляции берётся из заголовка.
+    Ожидается HTTP 400 Bad Request с точным описанием нарушения без контрольного
+    значения клиента. Для действия и ресурса путь начинается с checks[0].
+    Если request_id недействителен, сервис использует X-Request-ID
+    из заголовка для ответа и события RabbitMQ. Иначе используется request_id из тела.
     """
     actor = actors[decision.Role.OWNER]
     body = decision.decision_request(
@@ -87,7 +94,7 @@ def test_invalid_json_field(
         auth_service_error_messages_from_rabbitmq,
         body_id=case.path != fields.REQUEST_ID_FIELD,
     )
-    assert response.json()[fields.MESSAGE_FIELD] == case.message
+    assert response.json()[fields.MESSAGE_FIELD] == case.expected_message
 
 
 def test_invalid_authenticated_json(

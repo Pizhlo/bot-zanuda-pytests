@@ -1,4 +1,4 @@
-"""Общие действия над заметками и напоминаниями во всех ролях и типах пространства."""
+"""Проверки прав на заметки и напоминания с учётом авторства и типа пространства."""
 
 from uuid import uuid4
 
@@ -30,15 +30,20 @@ def test_record_access(
     records: Records,
     decisions: DecisionClient,
 ) -> None:
-    """Проверяет права на чтение, обновление и удаление заметки или напоминания с учётом роли и авторства.
+    """Проверяет права на чтение, редактирование и удаление заметки или напоминания.
 
-    В общем пространстве учитываются авторство и роль, в личном доступ имеет только владелец.
-    Решение определяется сохранёнными связями, даже если запрос указывает другое пространство.
-    При двух родителях доступ возможен только для их общего владельца.
+    Сервис возвращает HTTP 200 OK и определяет доступ по связям OpenFGA, даже если
+    в запросе указан другой space_id. В общем пространстве автор и владелец получают allow для всех
+    трёх действий. Администратор и редактор могут читать и менять чужие записи,
+    зритель может только читать. Остальные действия с чужими записями дают deny.
+
+    В личном пространстве доступ есть только у владельца. Если у записи два родителя,
+    allow возможен только для их общего владельца. Неизвестная запись, отсутствие
+    родителя или однозначного типа пространства приводят к deny.
     """
     actor = actors[case.actor]
     body = records.request(case, actor)
-    response = decisions.check_single_action(actor, body)
+    response = decisions.check(actor, body)
     assert_record_access(response, body, case)
 
 
@@ -52,10 +57,12 @@ def test_create_record(  # noqa: WPS211 — родители, роли и фик
     records: Records,
     decisions: DecisionClient,
 ) -> None:
-    """Проверяет, кто может создать заметку или напоминание в указанном родительском пространстве.
+    """Проверяет право создать заметку или напоминание в указанном пространстве.
 
-    В общем пространстве это разрешено владельцу, администратору и редактору, в личном только владельцу.
-    Неизвестный родитель или неоднозначный тип дают отказ. Объяснение указывает проверенное пространство.
+    В ответе HTTP 200 OK для общего пространства ожидается allow у владельца,
+    администратора и редактора, для личного — только у владельца. В остальных
+    случаях ожидается deny, в том числе при неизвестном пространстве или отсутствии
+    однозначного типа. Причина должна содержать UUID родительского пространства.
     """
     actor = actors[role]
     parent_id = records.spaces.get(parent) or str(uuid4())
@@ -67,7 +74,7 @@ def test_create_record(  # noqa: WPS211 — родители, роли и фик
         resource_attributes={fields.SPACE_ID_FIELD: parent_id},
     )
 
-    response = decisions.check_single_action(actor, body)
+    response = decisions.check(actor, body)
     assert_decision(
         response,
         body,
@@ -76,7 +83,8 @@ def test_create_record(  # noqa: WPS211 — родители, роли и фик
         if allowed
         else DecisionReasonCode.DENIED_BY_FGA_RELATION,
     )
-    assert f"space:{parent_id}" in response.json()["reasons"][0]["message"]
+    reasons = response.json()[fields.RESULTS_FIELD][0][fields.REASONS_FIELD]
+    assert f"space:{parent_id}" in reasons[0]["message"]
 
 
 @pytest.mark.parametrize(
@@ -91,10 +99,12 @@ def test_record_field_policy(  # noqa: WPS211 — роль, маска и фик
     records: Records,
     decisions: DecisionClient,
 ) -> None:
-    """Проверяет маску обновления заметки или напоминания для пользователя с правом редактирования.
+    """Проверяет, какие поля заметки и напоминания разрешено редактировать в общем пространстве.
 
-    Разрешены заголовок и редактируемое поле данного типа записи. Служебное, неизвестное или чужое
-    для этого типа поле приводит к отказу для всей маски. Объяснение перечисляет поля без повторов.
+    Для записей владельца он сам, администратор и редактор получают HTTP 200 OK
+    с allow для title, а также для text у заметки и remind_at у напоминания.
+    Служебное, неизвестное или неподходящее для типа записи поле даёт deny для всей маски. В причине перечислены разрешённые либо запрещённые
+    поля без повторов.
     """
     actor = actors[role]
     body = decision_request(
@@ -104,5 +114,5 @@ def test_record_field_policy(  # noqa: WPS211 — роль, маска и фик
         records.ids[SpaceType.SHARED, Role.OWNER],
         action_attributes={fields.FIELD_MASK_FIELD: mask},
     )
-    response = decisions.check_single_action(actor, body)
+    response = decisions.check(actor, body)
     assert_mask(response, body, mask, forbidden)

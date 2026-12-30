@@ -1,4 +1,4 @@
-"""Корреляция раннего отказа и сверка заявленной личности."""
+"""Проверки ошибок аутентификации и соответствия Telegram ID в запросе доверенному заголовку."""
 
 from uuid import UUID, uuid4
 
@@ -93,7 +93,7 @@ def test_telegram_attribute_must_match_header(
     body[fields.SUBJECT_FIELD][fields.ATTRIBUTES_FIELD] = {
         fields.TELEGRAM_USER_ID_FIELD: actors[Role.OWNER].telegram_id
     }
-    response = decisions.check_single_action(viewer, body)
+    response = decisions.check(viewer, body)
     assert_invalid_response(
         response,
         body[fields.REQUEST_ID_FIELD],

@@ -1,9 +1,8 @@
-"""Изолированные участники и граф отношений для публичного decisions/check."""
+"""Подготовка отношений в OpenFGA и отправка запросов через decisions/check."""
 
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from typing import Any
 from uuid import UUID, uuid4
 
 import httpx
@@ -11,7 +10,8 @@ import pytest
 
 from src.api_clients.auth_service import AuthServiceV0APIClient
 from src.common import fields
-from src.models import decision, space as space_model
+from src.models import decision
+from src.models import space as space_model
 from src.storages.postgres_client import PostgresClient
 from tests.fixtures.openfga import remove_resource_relations
 
@@ -86,16 +86,20 @@ def new_request_header_id(request_ids: set[UUID]) -> str:
 
 @dataclass
 class DecisionClient:
-    """Отправляет запрос с доверенным заголовком и регистрирует UUID до HTTP-вызова."""
+    """Отправляет запросы на проверку прав с сервисным токеном и доверенным Telegram ID пользователя."""
 
     api: AuthServiceV0APIClient
     token: str
     request_ids: set[UUID]
 
-    def check_single_action(
-        self, actor: decision.Actor, body: dict[str, Any]
+    def check(
+        self, actor: decision.Actor, body: decision.DecisionPayload
     ) -> httpx.Response:
-        """Проверяет одно действие через decisions/check с Telegram ID инициатора и сохраняет request_id для очистки."""
+        """Отправляет одиночную или пакетную проверку и возвращает исходный HTTP-ответ.
+
+        До отправки регистрирует request_id, в том числе для некорректного пакета.
+        Так фикстура сможет удалить запись из истории, даже если клиент не получит ответ.
+        """
         self.request_ids.add(UUID(body[fields.REQUEST_ID_FIELD]))
         return self.api.check_decision(self.token, actor.telegram_id, body)
 

@@ -63,13 +63,14 @@ UNSUPPORTED_ACTION_CASES = tuple(
     for (kind, supported), action in product(SUPPORTED, ALL_ACTIONS)
     if action not in supported
 )
-"""Проверка недопустимых сочетаний ресурса и действия.
+"""Несовместимые сочетания действия и типа ресурса дают HTTP 400 Bad Request.
 
-- Для space или note запрошено stop, add, edit либо remove: 400 Bad Request.
-- Для reminder запрошено add, edit либо remove: 400 Bad Request.
-- Для member запрошено create, read, update, delete либо stop: 400 Bad Request.
+- Для пространства или заметки недопустимы stop, add, edit и remove.
+- Для напоминания недопустимы add, edit и remove.
+- Для участника недопустимы create, read, update, delete и stop.
 
-Во всех случаях invalid_request указывает на action.name. В ответе нет decision_id.
+Ответ с кодом invalid_request указывает путь checks[0].action.name. Идентификатор
+решения отсутствует.
 """
 
 
@@ -79,7 +80,7 @@ INVALID_ATTRIBUTE_CASES = (
         fields.Operation.CREATE,
         {},
         {},
-        "resource.attributes.space_id is required for note/reminder create and member actions",
+        "checks[0].resource.attributes.space_id is required for note/reminder create and member actions",
         VALIDATE_REQUEST,
         id="note-without-space",
     ),
@@ -88,7 +89,7 @@ INVALID_ATTRIBUTE_CASES = (
         fields.Operation.CREATE,
         {},
         {},
-        "resource.attributes.space_id is required for note/reminder create and member actions",
+        "checks[0].resource.attributes.space_id is required for note/reminder create and member actions",
         VALIDATE_REQUEST,
         id="reminder-without-space",
     ),
@@ -97,7 +98,7 @@ INVALID_ATTRIBUTE_CASES = (
         decision_params.REMOVE,
         {},
         {},
-        "resource.attributes.space_id is required for note/reminder create and member actions",
+        "checks[0].resource.attributes.space_id is required for note/reminder create and member actions",
         VALIDATE_REQUEST,
         id="member-without-space",
     ),
@@ -106,7 +107,7 @@ INVALID_ATTRIBUTE_CASES = (
         fields.Operation.CREATE,
         {},
         {},
-        "resource.attributes.space_type is required for space:create",
+        "checks[0].resource.attributes.space_type is required for space:create",
         VALIDATE_REQUEST,
         id="space-without-kind",
     ),
@@ -115,7 +116,7 @@ INVALID_ATTRIBUTE_CASES = (
         fields.Operation.CREATE,
         {},
         {fields.SPACE_TYPE_FIELD: "private"},
-        "resource.attributes.space_type must be shared or personal",
+        "checks[0].resource.attributes.space_type must be shared or personal",
         VALIDATE_REQUEST,
         id="unknown-space-kind",
     ),
@@ -124,7 +125,7 @@ INVALID_ATTRIBUTE_CASES = (
         decision_params.READ,
         {},
         {fields.SPACE_TYPE_FIELD: SpaceType.PERSONAL},
-        "resource.attributes.space_type is only supported for space:create",
+        "checks[0].resource.attributes.space_type is only supported for space:create",
         VALIDATE_REQUEST,
         id="kind-on-space-read",
     ),
@@ -133,7 +134,7 @@ INVALID_ATTRIBUTE_CASES = (
         decision_params.READ,
         {},
         {fields.SPACE_TYPE_FIELD: SpaceType.SHARED},
-        "resource.attributes.space_type is only supported for space:create",
+        "checks[0].resource.attributes.space_type is only supported for space:create",
         VALIDATE_REQUEST,
         id="kind-on-note-read",
     ),
@@ -142,7 +143,7 @@ INVALID_ATTRIBUTE_CASES = (
         fields.Operation.DELETE,
         {},
         {fields.SPACE_ID_FIELD: str(uuid4())},
-        "resource.attributes.space_id must be a nonzero UUID and is not supported for space resources",
+        "checks[0].resource.attributes.space_id must be a nonzero UUID and is not supported for space resources",
         VALIDATE_REQUEST,
         id="parent-on-space-delete",
     ),
@@ -151,7 +152,7 @@ INVALID_ATTRIBUTE_CASES = (
         fields.Operation.UPDATE,
         {},
         {},
-        "action.attributes.field_mask must be nonempty for update",
+        "checks[0].action.attributes.field_mask must be nonempty for update",
         VALIDATE_REQUEST,
         id="missing-mask",
     ),
@@ -160,7 +161,7 @@ INVALID_ATTRIBUTE_CASES = (
         fields.Operation.UPDATE,
         {fields.FIELD_MASK_FIELD: []},
         {},
-        "action.attributes.field_mask must be nonempty for update",
+        "checks[0].action.attributes.field_mask must be nonempty for update",
         VALIDATE_REQUEST,
         id="empty-mask",
     ),
@@ -169,7 +170,7 @@ INVALID_ATTRIBUTE_CASES = (
         fields.Operation.UPDATE,
         {fields.FIELD_MASK_FIELD: [""]},
         {},
-        "action.attributes.field_mask must contain nonempty field names",
+        "checks[0].action.attributes.field_mask must contain nonempty field names",
         "decode_request",
         id="empty-field",
     ),
@@ -178,7 +179,7 @@ INVALID_ATTRIBUTE_CASES = (
         decision_params.READ,
         {fields.FIELD_MASK_FIELD: [fields.TITLE_FIELD]},
         {},
-        "action.attributes.field_mask is only supported for update",
+        "checks[0].action.attributes.field_mask is only supported for update",
         VALIDATE_REQUEST,
         id="mask-on-read",
     ),
@@ -187,7 +188,7 @@ INVALID_ATTRIBUTE_CASES = (
         decision_params.STOP,
         {fields.FIELD_MASK_FIELD: [fields.TITLE_FIELD]},
         {},
-        "action.attributes.field_mask is only supported for update",
+        "checks[0].action.attributes.field_mask is only supported for update",
         VALIDATE_REQUEST,
         id="mask-on-stop",
     ),
@@ -196,7 +197,7 @@ INVALID_ATTRIBUTE_CASES = (
         decision_params.READ,
         {fields.ROLE_FIELD: "viewer"},
         {},
-        "action.attributes.role is only supported for member add/edit",
+        "checks[0].action.attributes.role is only supported for member add/edit",
         VALIDATE_REQUEST,
         id="role-on-read",
     ),
@@ -205,27 +206,25 @@ INVALID_ATTRIBUTE_CASES = (
         fields.Operation.CREATE,
         {},
         {"members": [], fields.SPACE_ID_FIELD: str(uuid4())},
-        "resource.attributes contains an unknown field",
+        "checks[0].resource.attributes contains an unknown field",
         "decode_request",
         id="members-on-note-create",
     ),
 )
-"""Валидация обязательных и лишних атрибутов до проверки полномочий.
+"""Владелец передаёт недопустимые атрибуты в первой проверке. Сервис возвращает
+HTTP 400 Bad Request с кодом invalid_request, путём внутри checks[0] и request_id.
+В ответе нет decision_id. Этап в аудите зависит от нарушения.
 
-- Создание заметки или напоминания без space_id: 400 Bad Request.
-- Удаление участника без space_id: 400 Bad Request.
-- Создание пространства без space_type или с неизвестным значением private: 400 Bad Request.
-- При чтении пространства передан space_type=personal: 400 Bad Request.
-- При чтении заметки передан space_type=shared: 400 Bad Request.
-- При удалении пространства передан лишний space_id: 400 Bad Request.
-- Обновление заметки без field_mask: 400 Bad Request.
-- Обновление напоминания с пустым списком field_mask: 400 Bad Request.
-- Обновление пространства с пустой строкой в field_mask: 400 Bad Request.
-- Чтение заметки или остановка напоминания с field_mask из одного поля title: 400 Bad Request.
-- При чтении пространства передан role=viewer: 400 Bad Request.
-- При создании заметки переданы members вместе с корректным space_id: 400 Bad Request.
-
-Сверяем путь к ошибочному атрибуту в invalid_request и request_id. В ответе нет decision_id.
+- При разборе JSON (decode_request) отклоняются пустое имя поля в маске изменения
+  пространства и неизвестный атрибут members при создании заметки с верным space_id.
+- При проверке операции (validate_request) для создания заметки или напоминания
+  и удаления участника обязателен space_id. При удалении пространства он запрещён.
+- Для создания пространства обязателен space_type со значением shared или personal.
+  Значение private при создании и любой переданный тип при чтении пространства
+  или заметки отклоняются на этапе validate_request.
+- На том же этапе отклоняются изменение заметки без field_mask, изменение напоминания
+  с пустой маской, маска при чтении заметки или остановке напоминания и роль
+  при чтении пространства.
 """
 
 

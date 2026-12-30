@@ -1,4 +1,4 @@
-"""Доверенная личность, повтор запроса и сохранение решений."""
+"""Проверки личности пользователя и истории решений при повторной отправке запроса."""
 
 from contextlib import AbstractContextManager
 from uuid import uuid4
@@ -31,10 +31,12 @@ def test_repeated_decision(  # noqa: WPS211 — ожидание кейса и �
     decisions: DecisionClient,
     postgres_client: PostgresClient,
 ) -> None:
-    """Проверяет повторный запрос на чтение общего пространства с тем же request_id.
+    """Проверяет, что повторный запрос с тем же request_id даёт отдельное решение о праве чтения.
 
-    Владелец получает разрешение при обеих попытках, посторонний пользователь получает отказ.
-    У каждого ответа свой decision_id, и в истории сохраняются оба результата.
+    Для общего пространства владелец дважды получает HTTP 200 OK с allow, посторонний
+    пользователь — дважды HTTP 200 OK с deny. Без options причины скрыты в ответах.
+    В истории ожидаются две записи с разными decision_id. В каждой проверяются
+    код причины, версия политики Casbin и идентификатор модели OpenFGA.
     """
     actor = actors[role]
     space_id = spaces[SpaceType.SHARED]
@@ -43,8 +45,8 @@ def test_repeated_decision(  # noqa: WPS211 — ожидание кейса и �
     )
     body.pop(fields.OPTIONS_FIELD)
 
-    first = assert_decision(decisions.check_single_action(actor, body), body, allowed)
-    second = assert_decision(decisions.check_single_action(actor, body), body, allowed)
+    first = assert_decision(decisions.check(actor, body), body, allowed)
+    second = assert_decision(decisions.check(actor, body), body, allowed)
     assert first[fields.DECISION_ID_FIELD] != second[fields.DECISION_ID_FIELD]
 
     assert_saved_reads(postgres_client, body, expected, (first, second))
@@ -67,7 +69,7 @@ def test_subject_mismatch(
         fields.ResourceType.SPACE,
         str(uuid4()),
     )
-    response = decisions.check_single_action(actors[Role.VIEWER], body)
+    response = decisions.check(actors[Role.VIEWER], body)
     with auth_service_error_messages_from_rabbitmq as message:
         assert_failed_decision(
             message,

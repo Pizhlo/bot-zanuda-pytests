@@ -1,8 +1,7 @@
-"""Записи с собственным автором и существующими, отсутствующими или конфликтующими родителями."""
+"""Подготовка в OpenFGA связей заметок и напоминаний с авторами и пространствами."""
 
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Any
 from uuid import uuid4
 
 import httpx
@@ -10,21 +9,25 @@ import pytest
 
 from parameters.auth_service.record_decisions import RecordCase
 from src.common import fields
-from src.models.decision import Actor, Role, decision_request
+from src.models.decision import Actor, DecisionPayload, Role, decision_request
 from src.models.space import SpaceType
 from tests.fixtures.decisions import relation, seeded_relations
 
 
 @dataclass(frozen=True)
 class Records:
-    """Хранит UUID записей для сочетаний родителя и автора в графе текущего типа ресурса."""
+    """Хранит идентификаторы пространств и записей одного типа для сценариев с разными авторами и родителями."""
 
     kind: str
     spaces: dict[str, str]
     ids: dict[tuple[str, Role], str]
 
-    def request(self, case: RecordCase, actor: Actor) -> dict[str, Any]:
-        """Подставляет чужой space_id, чтобы проверить доступ по сохранённому родителю."""
+    def request(self, case: RecordCase, actor: Actor) -> DecisionPayload:
+        """Формирует запрос на проверку права пользователя выполнить действие с заметкой или напоминанием.
+
+        Намеренно указывает другой space_id, чтобы проверить, что доступ определяется
+        сохранёнными связями OpenFGA. Для редактирования запрашивает поле title.
+        """
         claimed = self.spaces[
             SpaceType.PERSONAL if case.space == SpaceType.SHARED else SpaceType.SHARED
         ]
@@ -103,3 +106,29 @@ def record_relations(
         if name in spaces
     )
     return keys
+
+
+@pytest.fixture()
+def foreign_records(
+    openfga: httpx.Client,
+    actors: dict[Role, Actor],
+    spaces: dict[str, str],
+) -> Iterator[tuple[str, str]]:
+    """Подготавливает в OpenFGA связи чужой заметки и напоминания для проверки прав зрителя.
+
+    Связывает оба идентификатора с общим пространством и указывает его владельца
+    как автора обеих записей. Передаёт тесту сначала UUID заметки, затем UUID
+    напоминания. После теста удаляет созданные отношения.
+    """
+    note, reminder = str(uuid4()), str(uuid4())
+    owner = actors[Role.OWNER]
+    keys = record_relations(
+        fields.ResourceType.NOTE, note, owner, SpaceType.SHARED, spaces
+    )
+    keys.extend(
+        record_relations(
+            fields.ResourceType.REMINDER, reminder, owner, SpaceType.SHARED, spaces
+        )
+    )
+    with seeded_relations(openfga, keys):
+        yield note, reminder

@@ -4,7 +4,7 @@ from typing import Any
 from uuid import UUID
 
 from parameters.auth_service.decision_faults import Fault
-from src.common import audit
+from src.common import audit, fields
 from tests.fixtures.rabbitmq import QueueMessage
 
 
@@ -34,12 +34,24 @@ def assert_failure_audit(
 
 
 def check_failure_stage(context: dict[str, Any], fault: Fault, model_id: str) -> None:
-    """Только сбой сохранения следует после вычисления decision_id и обеих версий."""
+    """Проверяет, какие сведения о решении попали в аудит при сбое зависимости.
+
+    При ошибке записи в PostgreSQL ожидает decision_id, результат проверки с check_id one,
+    идентификатор модели OpenFGA и префикс версии политики Casbin. При сбое идентификации
+    или проверки отношений в аудите не должно быть ни decision_id, ни решения.
+    """
     if fault.dependency == "storage":
         expected = "deny" if fault.scenario == "deny" else "allow"
-        assert UUID(context["decision_id"]).int and context["decision"] == expected
-        assert context["authorization_model_id"] == model_id and context[
-            "policy_version"
+        assert (
+            UUID(context["decision_id"]).int
+            and context[fields.CHECKS_FIELD][0]["decision"] == expected
+        )
+        assert context[fields.CHECKS_FIELD][0][fields.CHECK_ID_FIELD] == "one"
+        assert context[fields.AUTHORIZATION_MODEL_ID_FIELD] == model_id and context[
+            fields.POLICY_VERSION_FIELD
         ].startswith("casbin:sha256:")
     else:
         assert "decision_id" not in context and "decision" not in context
+        assert all(
+            "decision" not in check for check in context.get(fields.CHECKS_FIELD, [])
+        )

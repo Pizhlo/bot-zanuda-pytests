@@ -22,14 +22,18 @@ def exercise_fault(
     owner: decision.Actor,
     body: dict[str, Any],
 ) -> httpx.Response:
-    """После готовности изолированного процесса отключает только выбранную зависимость."""
+    """Отправляет запрос на проверку прав во время сбоя зависимости и возвращает HTTP-ответ.
+
+    На время запроса прерывает связь с OpenFGA либо блокирует в PostgreSQL поиск
+    пользователя или сохранение решения. При выходе снимает ограничение.
+    """
     lock = (
         disconnected("openfga")
         if fault.dependency == "openfga"
         else block_query(postgres, fault.dependency == "identity")
     )
     with lock:
-        return decisions.check_single_action(owner, body)
+        return decisions.check(owner, body)
 
 
 @contextmanager
