@@ -12,6 +12,17 @@ from src.models.decision import DecisionReasonCode
 from src.storages.postgres_client import PostgresClient
 
 
+type Payload = dict[str, Any]
+CHECKS_FIELD = "checks"
+RESULTS_FIELD = "results"
+CHECK_ID_FIELD = "check_id"
+RESULT_FIELD = "result"
+ALLOW_FIELD = "allow"
+META = "meta"
+POLICY_VERSION = "policy_version"
+AUTHORIZATION_MODEL_ID = "authorization_model_id"
+
+
 def assert_decision(
     response: httpx.Response,
     body: dict[str, Any],
@@ -25,36 +36,54 @@ def assert_decision(
     assert decision[fields.REQUEST_ID_FIELD] == body[fields.REQUEST_ID_FIELD]
     assert UUID(decision[fields.DECISION_ID_FIELD]).int > 0
 
-    assert_decision_result(decision, allowed, codes)
-    assert_decision_meta(decision["meta"], body)
+    assert_single_result(decision, body, allowed, codes)
+    assert_decision_meta(decision[META], body)
     return decision
+
+
+def assert_single_result(
+    decision: dict[str, Any],
+    body: dict[str, Any],
+    allowed: bool,
+    codes: tuple[DecisionReasonCode, ...],
+) -> None:
+    """Проверяет единственную пару check_id и результата без общих allow и result."""
+    assert set(decision) == {"request_id", "decision_id", RESULTS_FIELD, META}
+    assert len(decision[RESULTS_FIELD]) == len(body[CHECKS_FIELD]) == 1
+    outcome = decision[RESULTS_FIELD][0]
+    assert set(outcome) == {CHECK_ID_FIELD, RESULT_FIELD, ALLOW_FIELD, "reasons"}
+    assert outcome[CHECK_ID_FIELD] == body[CHECKS_FIELD][0][CHECK_ID_FIELD]
+    assert_decision_result(outcome, allowed, codes)
 
 
 def assert_decision_result(
     decision: dict[str, Any], allowed: bool, codes: tuple[DecisionReasonCode, ...]
 ) -> None:
     """Сверяет оба представления исхода и упорядоченные причины с ожиданиями кейса."""
-    assert decision["allow"] is allowed
-    expected_result = "allow" if allowed else "deny"
-    assert decision["result"] == expected_result
+    assert decision[ALLOW_FIELD] is allowed
+    expected_result = ALLOW_FIELD if allowed else "deny"
+    assert decision[RESULT_FIELD] == expected_result
 
     reasons = decision["reasons"]
     assert [reason["code"] for reason in reasons] == list(codes)
-    assert all(reason["message"].strip() for reason in reasons)
+    assert all(reason[fields.MESSAGE_FIELD].strip() for reason in reasons)
 
 
 def assert_decision_meta(meta: dict[str, Any], body: dict[str, Any]) -> None:
-    """Сверяет участника, действие и объект запроса, затем версии политик и время проверки."""
-    expected = {
-        fields.SUBJECT_FIELD: "user:{id}".format_map(body[fields.SUBJECT_FIELD]),
-        fields.ACTION_FIELD: body[fields.ACTION_FIELD][fields.NAME_FIELD],
-        fields.RESOURCE_FIELD: "{type}:{id}".format_map(body[fields.RESOURCE_FIELD]),
+    """Сверяет подтверждённого пользователя, общие версии и время вычисления."""
+    assert set(meta) == {
+        "subject",
+        POLICY_VERSION,
+        AUTHORIZATION_MODEL_ID,
+        "latency_ms",
     }
-    assert {key: meta[key] for key in expected} == expected
-
-    assert re.fullmatch(r"casbin:sha256:[0-9a-f]{64}", meta["policy_version"])
-    assert meta["authorization_model_id"]
-    assert meta["latency_ms"] >= 0
+    assert meta["subject"] == "user:{id}".format_map(body[fields.SUBJECT_FIELD])
+    duration = meta["latency_ms"]
+    assert re.fullmatch(r"casbin:sha256:[0-9a-f]{64}", meta[POLICY_VERSION])
+    assert meta[AUTHORIZATION_MODEL_ID]
+    assert (
+        isinstance(duration, int) and not isinstance(duration, bool) and duration >= 0
+    )
 
 
 def assert_invalid_response(
@@ -90,7 +119,7 @@ def assert_failed_decision(
         "level": audit.Level.ERROR,
         fields.REQUEST_ID_FIELD: request_id,
         "error_code": code,
-        "message": response.json()["message"],
+        fields.MESSAGE_FIELD: response.json()[fields.MESSAGE_FIELD],
         "user_id": None,
     }
     assert event.model_dump(include=set(expected)) == expected
@@ -109,17 +138,77 @@ def assert_saved_reads(
         {
             **expected,
             "subject_id": UUID(body[fields.SUBJECT_FIELD][fields.ID_FIELD]),
-            "checked_object": "space:{id}".format_map(body[fields.RESOURCE_FIELD]),
+            "checked_object": "space:{id}".format_map(
+                body[CHECKS_FIELD][0][fields.RESOURCE_FIELD]
+            ),
             fields.DECISION_ID_FIELD: UUID(response[fields.DECISION_ID_FIELD]),
-            "policy_version": response["meta"]["policy_version"],
-            "authorization_model_id": response["meta"]["authorization_model_id"],
+            POLICY_VERSION: response[META][POLICY_VERSION],
+            AUTHORIZATION_MODEL_ID: response[META][AUTHORIZATION_MODEL_ID],
         }
         for response in responses
     ]
     rows = postgres.fetch_all(
-        "SELECT decision_id, subject_id, result, ARRAY(SELECT reason->>'code' FROM json_array_elements(reasons) AS reason) AS reason_codes, "
-        "checked_object, checked_relation, policy_version, authorization_model_id "
-        "FROM auth.decisions WHERE request_id = %s ORDER BY decision_id",
+        "SELECT decision_id, subject_id, item->>'result' AS result, "
+        "ARRAY(SELECT reason->>'code' FROM jsonb_array_elements(item->'reasons') AS reason) AS reason_codes, "
+        "item->>'checked_object' AS checked_object, item->>'checked_relation' AS checked_relation, policy_version, authorization_model_id "
+        "FROM auth.decisions CROSS JOIN LATERAL jsonb_array_elements(checks) item WHERE request_id = %s ORDER BY decision_id",
         (body[fields.REQUEST_ID_FIELD],),
     )
     assert rows == sorted(expected_rows, key=itemgetter(fields.DECISION_ID_FIELD))
+
+
+def assert_batch_reads(
+    decision: dict[str, Any],
+    body: dict[str, Any],
+    allowed: bool,
+    postgres: PostgresClient,
+) -> None:
+    """Сопоставляет весь упорядоченный HTTP-ответ с одной строкой PostgreSQL по UUID запроса."""
+    stored = saved_batch_checks(postgres, body, decision)
+    for requested, outcome, saved in zip(
+        body[CHECKS_FIELD], decision[RESULTS_FIELD], stored, strict=True
+    ):
+        assert_decision_result(outcome, allowed, ())
+        assert (
+            requested[CHECK_ID_FIELD]
+            == outcome[CHECK_ID_FIELD]
+            == saved[CHECK_ID_FIELD]
+        )
+        assert_saved_item(saved, requested, outcome)
+
+
+def assert_saved_item(saved: Payload, requested: Payload, outcome: Payload) -> None:
+    """Проверяет исходное действие, объект и полное объяснение скрытого результата."""
+    assert {key: saved[key] for key in requested} == requested
+    assert saved[RESULT_FIELD] == outcome[RESULT_FIELD]
+    expected = (
+        DecisionReasonCode.ALLOWED_VIA_FGA_RELATION
+        if outcome[ALLOW_FIELD]
+        else DecisionReasonCode.DENIED_BY_FGA_RELATION
+    )
+    reasons = saved["reasons"]
+    assert len(reasons) == 1 and reasons[0]["code"] == expected
+    assert saved["checked_object"] in reasons[0][fields.MESSAGE_FIELD]
+    assert saved["checked_relation"] == "can_view"
+
+
+def saved_batch_checks(
+    postgres: PostgresClient, body: Payload, decision: Payload
+) -> list[Payload]:
+    """Связывает весь пакет с единственной строкой по request_id и decision_id."""
+    assert set(decision) == {
+        fields.REQUEST_ID_FIELD,
+        fields.DECISION_ID_FIELD,
+        RESULTS_FIELD,
+        META,
+    }
+    assert decision[fields.REQUEST_ID_FIELD] == body[fields.REQUEST_ID_FIELD]
+    assert_decision_meta(decision[META], body)
+    rows = postgres.fetch_all(
+        "SELECT decision_id, checks FROM auth.decisions WHERE request_id=%s",
+        (body[fields.REQUEST_ID_FIELD],),
+    )
+    assert len(rows) == 1
+    assert rows[0]["decision_id"] == UUID(decision[fields.DECISION_ID_FIELD])
+    stored: list[Payload] = rows[0][CHECKS_FIELD]
+    return stored

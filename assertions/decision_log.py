@@ -15,6 +15,7 @@ from src.common import fields
 from tests.fixtures.service_log import ServiceLog
 
 type Payload = dict[str, Any]
+OUTCOME = "decision"
 MODEL_ID = "authorization_model_id"
 
 
@@ -63,12 +64,22 @@ def completed_context(event: dict[str, str]) -> dict[str, str]:
     assert raw.startswith("map[") and raw.endswith("]")
     # Текстовый map Go не экранирует значения. Для сравниваемых скалярных полей
     # пробел разделяет пары. Свободный текст требует структурированного формата.
-    tokens = raw[4:-1].split()
+    # В одиночной проверке вложенная map содержит ровно один набор полей.
+    flattened = re.sub(r"checks:\[map\[([^\[\]]+)\]\]", r"\1", raw[4:-1])
+    tokens = flattened.split()
     if any(":" not in token for token in tokens):
         pytest.fail("Неоднозначное значение с пробелом в текстовом контексте аудита")
     context = log_fields(tokens, ":")
     assert context["stage"] == "completed"
+    assert_single_counts(context)
     return context
+
+
+def assert_single_counts(context: dict[str, str]) -> None:
+    """Сопоставляет сводку запроса с исходом единственного действия."""
+    assert context["checks_count"] == "1" and context["check_id"] == "one"
+    assert context["allowed_count"] == str(int(context[OUTCOME] == "allow"))
+    assert context["denied_count"] == str(int(context[OUTCOME] == "deny"))
 
 
 def assert_operation_context(
@@ -76,27 +87,27 @@ def assert_operation_context(
 ) -> None:
     """Сверяет данные события с запросом, ожидаемой операцией и фактическим HTTP-ответом."""
     meta = decision["meta"]
-    resource = body["resource"]
-    attrs = resource["attributes"]
-    target = attrs.get("space_id") or resource["id"]
+    resource = body["checks"][0]["resource"]
+    target = resource["attributes"].get("space_id") or resource["id"]
     expected = {
         "caller": "bot",
         "subject": meta["subject"],
         "action": case.action,
-        "resource": meta["resource"],
+        "resource": "{type}:{id}".format_map(resource),
         "checked_object": f"space:{target}" if case.relation else "<nil>",
         "checked_relation": case.relation or "<nil>",
-        "decision": decision["result"],
+        "decision": decision["results"][0]["result"],
         fields.DECISION_ID_FIELD: decision[fields.DECISION_ID_FIELD],
         "policy_version": meta["policy_version"],
         MODEL_ID: meta[MODEL_ID],
     }
     if case.action == "create" and case.kind == "space":
-        expected["space_type"] = attrs["space_type"]
+        expected["space_type"] = resource["attributes"]["space_type"]
     if case.kind == "member":
+        action = body["checks"][0]["action"]
         expected.update(
             target_user_id=resource["id"],
-            role=body["action"]["attributes"]["role"],
+            role=action["attributes"]["role"],
             target_is_owner="false",
         )
     assert {key: ctx[key] for key in expected} == expected
@@ -128,5 +139,6 @@ def assert_logged_replay(
     contexts = completed_contexts(log, first[fields.REQUEST_ID_FIELD], token, count=2)
     actual = [(ctx[fields.DECISION_ID_FIELD], ctx["decision"]) for ctx in contexts]
     assert actual == [
-        (resp[fields.DECISION_ID_FIELD], resp["result"]) for resp in responses
+        (resp[fields.DECISION_ID_FIELD], resp["results"][0]["result"])
+        for resp in responses
     ]

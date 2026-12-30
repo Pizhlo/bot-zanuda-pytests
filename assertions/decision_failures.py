@@ -37,9 +37,14 @@ def check_failure_stage(context: dict[str, Any], fault: Fault, model_id: str) ->
     """Только сбой сохранения следует после вычисления decision_id и обеих версий."""
     if fault.dependency == "storage":
         expected = "deny" if fault.scenario == "deny" else "allow"
-        assert UUID(context["decision_id"]).int and context["decision"] == expected
+        assert (
+            UUID(context["decision_id"]).int
+            and context["checks"][0]["decision"] == expected
+        )
+        assert context["checks"][0]["check_id"] == "one"
         assert context["authorization_model_id"] == model_id and context[
             "policy_version"
         ].startswith("casbin:sha256:")
     else:
         assert "decision_id" not in context and "decision" not in context
+        assert all("decision" not in check for check in context.get("checks", []))

@@ -266,7 +266,11 @@ Read the local log on the observable stand and verify filtered RabbitMQ delivery
 A successful synchronization returns the resource with its attributes (null when absent). Space creation requires the verified owner and space type, and returns the owner, created and type relationships. An error identifies the resource by type and ID.
 
 
-### Single-action decisions
+### Independent decisions for one subject
+
+Use checks and results arrays for every request including the single-action scenarios below. Assert case-sensitive check_id, order, exact common meta and no aggregate outcome. Compare mixed actions with single-item results and explanations. Include identical actions, all allows, all denials and 100 checks with hidden reasons and one complete JSONB row. Reject the old envelope, zero or 101 actions, malformed and duplicate check_id, invalid nested attributes and ambiguous JSON with 400, indexed paths where applicable, no decision and one correlated failure. Verify one terminal audit with counts and context.checks keyed by check_id including additional owner evidence. Verify versions, full reasons, action and resource in storage. Component tests cover chunk boundaries and a failed second call.
+
+Verify all 100 ordered results for a user checking deletion rights on distinct shared spaces owned by that user or another user, including both sides of the OpenFGA chunk boundary. Compare every stored entry and the totals in one terminal event with the seeded permissions. For a viewer reading someone else's note and reminder and attempting to stop the reminder, compare the original and reordered batch with individual checks. For an admin editing a viewer and the shared space owner, verify the owner check by check_id in the event and the protected_space_owner denial in history.
 
 Exercise POST /api/v0/decisions/check as a registered bot user against the pinned authorization model and field policy. Check the HTTP outcome, stable reason codes and the requested identity, action and resource. Repeating a request ID creates a new decision, including for a denial. Persisted reasons are independent of whether the HTTP client requested them. A mismatched subject returns 403 and creates no decision. Fixtures own their SQL identities, decision request IDs and graph objects, including cleanup after a failed assertion.
 
@@ -313,6 +317,6 @@ match that ID. PostgreSQL SHALL contain no decision row for that request.
 With RabbitMQ available, each attempt SHALL deliver one terminal `check_decision` event
 with status `failed`, the same request ID, error code and message, and the stage listed above.
 Identity and OpenFGA failures SHALL omit `decision_id` and `decision` from the event context.
-For both insert failures, the event context SHALL retain the computed `allow` or `deny`,
+For both insert failures, the event context SHALL retain the computed `allow` or `deny` for each check_id,
 a nonzero `decision_id`, the pinned `authorization_model_id` and the active `policy_version`.
 The service's component tests cover failures within the embedded field policy.

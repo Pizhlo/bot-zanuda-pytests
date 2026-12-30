@@ -60,10 +60,11 @@ def send_operation(
     decision = assert_decision(response, body, True, *reasons)
     assert decisions.token not in response.text and PRIVATE_VALUE not in response.text
     if case.relation:
-        resource = body[fields.RESOURCE_FIELD]
+        resource = body["checks"][0][fields.RESOURCE_FIELD]
         parent = resource["attributes"].get(fields.SPACE_ID_FIELD) or resource["id"]
+        reasons = decision["results"][0]["reasons"]
         assert (
-            decision["reasons"][0]["message"]
+            reasons[0]["message"]
             == f'OpenFGA allowed relation "{case.relation}" on space:{parent} for user:{owner.user_id}'
         )
     return decision

@@ -76,7 +76,7 @@ def test_unsupported_action(
     assert_invalid(
         decisions.check_single_action(actor, body),
         body[fields.REQUEST_ID_FIELD],
-        "action.name is not supported for resource.type",
+        "checks[0].action.name is not supported for resource.type",
         auth_service_error_messages_from_rabbitmq,
     )
 

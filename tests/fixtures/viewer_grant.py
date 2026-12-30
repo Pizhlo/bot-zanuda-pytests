@@ -18,7 +18,7 @@ def viewer_grant(
     openfga: httpx.Client, actor: Actor, body: dict[str, Any]
 ) -> Iterator[Callable[[], None]]:
     """Создаёт общее пространство с одним viewer и адресно убирает созданные связи при выходе."""
-    resource = "space:{id}".format_map(body[fields.RESOURCE_FIELD])
+    resource = "space:{id}".format_map(body["checks"][0][fields.RESOURCE_FIELD])
     viewer = relation(f"user:{actor.user_id}", "viewer", resource)
     with seeded_relations(openfga, [viewer, relation("user:*", "shared", resource)]):
         yield partial(revoke_role, openfga, viewer)

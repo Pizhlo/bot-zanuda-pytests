@@ -8,11 +8,16 @@ from uuid import uuid4
 import httpx
 import pytest
 
+from parameters.auth_service.decisions import SPACE_OWNERS
 from src.api_clients.auth_service import AuthServiceV0APIClient
 from src.common import fields
 from src.models import decision, space as space_model
-from tests.fixtures.decision_actors import registered_actors
+from tests.fixtures import decision_actors, decisions
 from tests.fixtures.openfga import remove_resource_relations
+
+
+type SpaceOwners = list[tuple[str, str]]
+WRITE_LIMIT = 100
 
 
 @dataclass
@@ -66,7 +71,9 @@ def writer(
     object_ids = (str(uuid4()), str(uuid4()))
     with ExitStack() as cleanup:
         actors = cleanup.enter_context(
-            registered_actors((decision.Role.EDITOR, decision.Role.OUTSIDER))
+            decision_actors.registered_actors(
+                (decision.Role.EDITOR, decision.Role.OUTSIDER)
+            )
         )
         for actor in actors.values():
             cleanup.callback(
@@ -75,3 +82,27 @@ def writer(
         for resource_id in object_ids:
             cleanup.callback(remove_resource_relations, openfga, f"space:{resource_id}")
         yield SpaceWriter(auth_service_v0_api_client, login, actors, object_ids)
+
+
+@pytest.fixture()
+def hundred_spaces(
+    openfga: httpx.Client, actors: dict[decision.Role, decision.Actor]
+) -> Iterator[SpaceOwners]:
+    """Создаёт 100 разных общих пространств с двумя возможными владельцами.
+
+    Период из семи позиций даёт разные последовательности прав в порциях по 50.
+    В каждой паре связей тип и владелец относятся к одному пространству.
+    """
+    graph = [(str(uuid4()), actors[role].user_id) for role in SPACE_OWNERS]
+    keys = []
+    for space_id, owner_id in graph:
+        space = f"space:{space_id}"
+        keys.append(decisions.relation("user:*", space_model.SpaceType.SHARED, space))
+        keys.append(
+            decisions.relation(f"user:{owner_id}", fields.Relation.OWNER, space)
+        )
+    with (
+        decisions.seeded_relations(openfga, keys[:WRITE_LIMIT]),
+        decisions.seeded_relations(openfga, keys[WRITE_LIMIT:]),
+    ):
+        yield graph

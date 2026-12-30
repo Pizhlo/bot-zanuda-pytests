@@ -22,7 +22,10 @@ def assert_completed(event: dict[str, Any], decision: dict[str, Any]) -> None:
     assert (
         event["context"][fields.DECISION_ID_FIELD] == decision[fields.DECISION_ID_FIELD]
     )
-    assert event["context"]["decision"] == decision[DECISION_RESULT_FIELD]
+    assert (
+        event["context"]["checks"][0]["decision"]
+        == decision["results"][0][DECISION_RESULT_FIELD]
+    )
 
 
 def assert_saved_delivery(
@@ -30,10 +33,12 @@ def assert_saved_delivery(
 ) -> None:
     """Подтверждает сохранённый результат, даже если брокер не принял аудит."""
     saved = postgres_client.fetch_one(
-        "SELECT result FROM auth.decisions WHERE decision_id = %s AND request_id = %s",
+        "SELECT checks->0->>'result' AS result FROM auth.decisions WHERE decision_id = %s AND request_id = %s",
         (decision["decision_id"], decision[fields.REQUEST_ID_FIELD]),
     )
-    assert saved == {DECISION_RESULT_FIELD: decision[DECISION_RESULT_FIELD]}
+    assert saved == {
+        DECISION_RESULT_FIELD: decision["results"][0][DECISION_RESULT_FIELD]
+    }
 
 
 def assert_delivery_log(logs: str, decision: dict[str, Any]) -> None:
@@ -44,7 +49,7 @@ def assert_delivery_log(logs: str, decision: dict[str, Any]) -> None:
     assert any(
         "audit event" in line
         and decision["decision_id"] in line
-        and f"decision:{decision['result']}" in line
+        and f"decision:{decision['results'][0]['result']}" in line
         and "completed" in line
         for line in lines
     )

@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from src.common import fields
 
+type DecisionPayload = dict[str, Any]
 type DecisionAttributes = Mapping[str, str | list[str]]
 
 
@@ -57,17 +58,34 @@ def decision_request(  # noqa: WPS211 — две независимые груп
     *,
     action_attributes: DecisionAttributes | None = None,
     resource_attributes: DecisionAttributes | None = None,
-) -> dict[str, Any]:
+) -> DecisionPayload:
     """Собирает запрос проверки от имени зарегистрированного пользователя.
     Каждый вызов получает новый request_id. Для проверки повтора сценарий отправляет
     готовое тело дважды. По умолчанию API запрашивается с объяснениями и повышенной согласованностью.
     """
+    check = decision_check(
+        "one",
+        action,
+        kind,
+        object_id,
+        action_attributes=action_attributes,
+        resource_attributes=resource_attributes,
+    )
+    return decision_batch(actor, [check])
+
+
+def decision_check(  # noqa: WPS211 — идентификатор и атрибуты действия и ресурса
+    check_id: str,
+    action: str,
+    kind: str,
+    object_id: str,
+    *,
+    action_attributes: DecisionAttributes | None = None,
+    resource_attributes: DecisionAttributes | None = None,
+) -> DecisionPayload:
+    """Описывает одно действие с заданным клиентом идентификатором."""
     return {
-        fields.REQUEST_ID_FIELD: str(uuid4()),
-        fields.SUBJECT_FIELD: {
-            fields.TYPE_FIELD: fields.ResourceType.USER,
-            fields.ID_FIELD: actor.user_id,
-        },
+        "check_id": check_id,
         fields.ACTION_FIELD: {
             fields.NAME_FIELD: action,
             fields.ATTRIBUTES_FIELD: action_attributes or {},
@@ -77,6 +95,18 @@ def decision_request(  # noqa: WPS211 — две независимые груп
             fields.ID_FIELD: object_id,
             fields.ATTRIBUTES_FIELD: resource_attributes or {},
         },
+    }
+
+
+def decision_batch(actor: Actor, checks: list[DecisionPayload]) -> DecisionPayload:
+    """Выделяет новый request_id и сохраняет порядок переданных действий."""
+    return {
+        fields.REQUEST_ID_FIELD: str(uuid4()),
+        fields.SUBJECT_FIELD: {
+            fields.TYPE_FIELD: fields.ResourceType.USER,
+            fields.ID_FIELD: actor.user_id,
+        },
+        "checks": checks,
         fields.OPTIONS_FIELD: {
             fields.INCLUDE_REASONS_FIELD: True,
             fields.CONSISTENCY_FIELD: Consistency.HIGHER_CONSISTENCY,

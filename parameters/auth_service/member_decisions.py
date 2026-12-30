@@ -75,11 +75,11 @@ def membership_cases() -> Iterator[Membership]:
             yield Membership(kind, caller, target, *change, can_manage)
 
 
-ROLE_REQUIRED = (
-    "action.attributes.role must be viewer, editor or admin for member add/edit"
+ROLE_REQUIRED = "checks[0].action.attributes.role must be viewer, editor or admin for member add/edit"
+ROLE_UNEXPECTED = (
+    "checks[0].action.attributes.role is only supported for member add/edit"
 )
-ROLE_UNEXPECTED = "action.attributes.role is only supported for member add/edit"
-MASK_UNEXPECTED = "action.attributes.field_mask is only supported for update"
+MASK_UNEXPECTED = "checks[0].action.attributes.field_mask is only supported for update"
 
 INVALID_MEMBERSHIP_CASES = (
     pytest.param(decision_params.ADD, {}, ROLE_REQUIRED, id="add-missing"),

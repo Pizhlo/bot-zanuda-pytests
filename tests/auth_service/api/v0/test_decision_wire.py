@@ -18,7 +18,7 @@ from tests.fixtures.decisions import DecisionClient, new_request_header_id
 
 def change_field(body: dict[str, Any], case: wire_decisions.InvalidField) -> None:
     """Изменяет ровно один атрибут валидного запроса."""
-    parent = body
+    parent = body["checks"][0] if case.per_check else body
     *ancestors, field = case.path.split(".")
     for key in ancestors:
         parent = parent.setdefault(key, {})
@@ -87,7 +87,7 @@ def test_invalid_json_field(
         auth_service_error_messages_from_rabbitmq,
         body_id=case.path != fields.REQUEST_ID_FIELD,
     )
-    assert response.json()[fields.MESSAGE_FIELD] == case.message
+    assert response.json()[fields.MESSAGE_FIELD] == case.expected_message
 
 
 def test_invalid_authenticated_json(

@@ -76,7 +76,8 @@ def test_create_record(  # noqa: WPS211 — родители, роли и фик
         if allowed
         else DecisionReasonCode.DENIED_BY_FGA_RELATION,
     )
-    assert f"space:{parent_id}" in response.json()["reasons"][0]["message"]
+    reasons = response.json()["results"][0]["reasons"]
+    assert f"space:{parent_id}" in reasons[0]["message"]
 
 
 @pytest.mark.parametrize(

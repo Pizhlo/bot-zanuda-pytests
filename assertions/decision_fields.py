@@ -22,24 +22,24 @@ def assert_mask(
         if allowed
         else (DecisionReasonCode.FORBIDDEN_FIELDS,)
     )
-    decision = assert_decision(response, body, allowed, *codes)
+    decision = assert_decision(response, body, allowed, *codes)["results"][0]
     if allowed:
         assert_update_relation(body, decision)
     expected_fields = ", ".join(sorted(set(forbidden or mask)))
     label = "Allowed" if allowed else "Forbidden"
     assert (
         decision["reasons"][-1]["message"]
-        == f"{label} fields for {body['resource']['type']}:update: {expected_fields}"
+        == f"{label} fields for {body['checks'][0]['resource']['type']}:update: {expected_fields}"
     )
 
 
 def assert_update_relation(body: dict[str, Any], decision: dict[str, Any]) -> None:
     """Сверяет субъект, фактическую цель и точное право в первом объяснении update."""
-    resource = "{type}:{id}".format_map(body["resource"])
+    resource = "{type}:{id}".format_map(body["checks"][0]["resource"])
     subject = "user:{id}".format_map(body["subject"])
     relation = (
         "can_manage_space"
-        if body["resource"]["type"] == fields.ResourceType.SPACE
+        if body["checks"][0]["resource"]["type"] == fields.ResourceType.SPACE
         else "can_update"
     )
     assert (

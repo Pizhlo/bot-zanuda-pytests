@@ -21,6 +21,14 @@ class InvalidField(NamedTuple):
     message: str
     action: str = actions.READ
 
+    @property
+    def per_check(self) -> bool:
+        return self.path.split(".")[0] in {"action", "resource"}
+
+    @property
+    def expected_message(self) -> str:
+        return f"checks[0].{self.message}" if self.per_check else self.message
+
 
 def json_member(key: str, member_value: Any) -> str:
     """Кодирует пару независимо от остальных полей, чтобы сохранить повторные ключи."""
@@ -42,7 +50,8 @@ class InvalidKey(NamedTuple):
 
     def encode(self, body: dict[str, Any]) -> bytes:
         """Проверяет однозначность места подстановки и отправляет все варианты ключа в одном объекте."""
-        original = (body[self.parent] if self.parent else body)[self.field]
+        container = body["checks"][0][self.parent] if self.parent else body
+        original = container[self.field]
         member = json_member(self.field, original)
         replacements = [json_member(key, original) for key in self.keys]
         if self.first_value is not None:
@@ -57,11 +66,15 @@ INVALID_KEYS = (
     InvalidKey(
         fields.NAME_FIELD,
         (fields.NAME_FIELD, fields.NAME_FIELD),
-        "action.name",
+        "checks[0].action.name",
         fields.ACTION_FIELD,
     ),
     InvalidKey(
-        fields.NAME_FIELD, ("NAME", fields.NAME_FIELD), fields.ACTION_FIELD, fields.ACTION_FIELD, "delete"
+        fields.NAME_FIELD,
+        ("NAME", fields.NAME_FIELD),
+        "checks[0].action",
+        fields.ACTION_FIELD,
+        "delete",
     ),
     InvalidKey(
         fields.REQUEST_ID_FIELD,

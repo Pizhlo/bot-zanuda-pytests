@@ -90,9 +90,9 @@ def test_protected_space_owner(
         False,
         DecisionReasonCode.PROTECTED_SPACE_OWNER,
     )
-    space_id = spaces[SpaceType.SHARED]
-    assert response["reasons"][0]["message"] == (
-        f"Membership of user:{owner.user_id} cannot be changed because they own space:{space_id}"
+    reasons = response["results"][0]["reasons"]
+    assert reasons[0]["message"] == (
+        f"Membership of user:{owner.user_id} cannot be changed because they own space:{spaces[SpaceType.SHARED]}"
     )
 
 

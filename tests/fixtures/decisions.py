@@ -95,7 +95,11 @@ class DecisionClient:
     def check_single_action(
         self, actor: decision.Actor, body: dict[str, Any]
     ) -> httpx.Response:
-        """Проверяет одно действие через decisions/check с Telegram ID инициатора и сохраняет request_id для очистки."""
+        """Отправляет одно действие с учётом request_id для очистки."""
+        return self.check(actor, body)
+
+    def check(self, actor: decision.Actor, body: dict[str, Any]) -> httpx.Response:
+        """Регистрирует запрос до отправки, в том числе для некорректных наборов."""
         self.request_ids.add(UUID(body[fields.REQUEST_ID_FIELD]))
         return self.api.check_decision(self.token, actor.telegram_id, body)
 

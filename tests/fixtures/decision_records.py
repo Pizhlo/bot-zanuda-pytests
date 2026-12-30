@@ -103,3 +103,24 @@ def record_relations(
         if name in spaces
     )
     return keys
+
+
+@pytest.fixture()
+def foreign_records(
+    openfga: httpx.Client,
+    actors: dict[Role, Actor],
+    spaces: dict[str, str],
+) -> Iterator[tuple[str, str]]:
+    """Создаёт в общем пространстве заметку и напоминание владельца для чтения зрителем."""
+    note, reminder = str(uuid4()), str(uuid4())
+    owner = actors[Role.OWNER]
+    keys = record_relations(
+        fields.ResourceType.NOTE, note, owner, SpaceType.SHARED, spaces
+    )
+    keys.extend(
+        record_relations(
+            fields.ResourceType.REMINDER, reminder, owner, SpaceType.SHARED, spaces
+        )
+    )
+    with seeded_relations(openfga, keys):
+        yield note, reminder
