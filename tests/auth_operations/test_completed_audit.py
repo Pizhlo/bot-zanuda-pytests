@@ -1,4 +1,4 @@
-"""Аудит решений в stdout тестового процесса при штатном фильтре уровней RabbitMQ."""
+"""Проверки событий о решениях в локальном журнале auth-service."""
 
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -27,16 +27,19 @@ def test_completed_operation(  # noqa: WPS211 — HTTP, модель и журн
     spaces: dict[str, str],
     model_id: str,
 ) -> None:
-    """Проверяет, какие сведения о завершённой проверке прав попадают в локальный аудит.
+    """Проверяет, как сервис записывает разрешённые действия владельца в локальный аудит.
 
-    Сценарии охватывают изменение пространства, создание заметки, смену роли участника и создание общего
-    пространства. Для каждой операции ожидается одно событие с контекстом соответствующего решения
-    и временем сервера. В журнале не должно быть токена клиента.
+    Для переименования пространства, создания заметки, смены роли зрителя и создания
+    общего пространства ожидаются HTTP 200 OK с allow и одно событие на запрос.
+    Для заметки и участника проверяемым объектом служит родительское пространство.
+
+    В событии ожидаются решение и версии политик из ответа, время сервера и адрес
+    клиента. В журнал не должны попасть токен и контрольное значение из тела запроса.
     """
     begin = datetime.now(UTC)
     body = operation_request(case, actors, spaces["shared"])
     decision = send_operation(decisions, actors[model.Role.OWNER], body, case)
-    assert decision["meta"][decision_log.MODEL_ID] == model_id
+    assert decision[fields.META_FIELD][fields.AUTHORIZATION_MODEL_ID_FIELD] == model_id
     event = decision_log.completed_for_decision(main_log, decision, decisions.token)
     decision_log.assert_operation_context(event, decision, body, case)
     decision_log.assert_server_origin(event, begin, datetime.now(UTC))
@@ -47,9 +50,11 @@ def test_first_personal_audit(
     main_log: ServiceLog,
     actors: dict[model.Role, model.Actor],
 ) -> None:
-    """Проверяет аудит разрешения на создание первого личного пространства пользователя.
+    """Проверяет аудит права зарегистрированного пользователя создать первое личное пространство.
 
-    Итоговое событие указывает тип personal и проверку отметки has_personal_space у этого пользователя.
+    У пользователя нет отношения has_personal_space. Ожидается HTTP 200 OK с allow
+    и причиной first_personal_space. В журнале должны быть указаны тип personal,
+    сам пользователь как объект проверки и отношение has_personal_space.
     """
     actor = actors[model.Role.OUTSIDER]
     body = model.decision_request(
@@ -60,7 +65,7 @@ def test_first_personal_audit(
         resource_attributes={fields.SPACE_TYPE_FIELD: "personal"},
     )
     decision = assert_decision(
-        decisions.check_single_action(actor, body),
+        decisions.check(actor, body),
         body,
         True,
         model.DecisionReasonCode.FIRST_PERSONAL_SPACE,
@@ -81,10 +86,12 @@ def test_denied_member_audit(
     actors: dict[model.Role, model.Actor],
     spaces: dict[str, str],
 ) -> None:
-    """Проверяет, как аудит объясняет отказ удалить владельца общего пространства.
+    """Проверяет аудит отказа в праве удалить владельца из общего пространства.
 
-    Для самого владельца событие фиксирует успешную проверку роли цели. Постороннему пользователю
-    отказывают уже при проверке права управлять участниками, поэтому результат проверки роли цели отсутствует.
+    Оба запроса возвращают HTTP 200 OK с deny. Для самого владельца причина —
+    protected_space_owner, в журнале ожидается target_is_owner=true. Постороннему
+    пользователю отказано в управлении участниками, поэтому target_is_owner отсутствует.
+    В обоих событиях указан идентификатор владельца.
     """
     actor = actors[case.role]
     body = model.decision_request(
@@ -95,7 +102,7 @@ def test_denied_member_audit(
         resource_attributes={fields.SPACE_ID_FIELD: spaces["shared"]},
     )
     decision = assert_decision(
-        decisions.check_single_action(actor, body), body, False, case.reason
+        decisions.check(actor, body), body, False, case.reason
     )
     event = decision_log.completed_for_decision(main_log, decision, decisions.token)
     assert event["target_user_id"] == actors[model.Role.OWNER].user_id

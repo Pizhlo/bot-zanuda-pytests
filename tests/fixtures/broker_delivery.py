@@ -17,22 +17,29 @@ from tests.fixtures.service_log import POLL_SECONDS, ServiceLog
 def check_read(
     client: DecisionClient, actor: Actor, shared: str, case: CompletedRead
 ) -> dict[str, Any]:
-    """Проверяет право чтения пространства на запросе с собственным request_id."""
+    """Отправляет запрос с новым request_id на проверку права чтения общего пространства.
+
+    Ожидает HTTP 200 OK, сверяет решение и причину со сценарием и возвращает тело ответа.
+    """
     body = decision_request(actor, actions.READ, fields.ResourceType.SPACE, shared)
     return assert_decision(
-        client.check_single_action(actor, body), body, case.allowed, case.reason
+        client.check(actor, body), body, case.allowed, case.reason
     )
 
 
 def wait_for_disconnect(
     client: DecisionClient, actor: Actor, shared: str, log: ServiceLog
 ) -> None:
-    """Дожидается обнаружения обрыва AMQP клиентом на отдельном пробном запросе."""
+    """Дожидается записи об ошибке доставки аудита после разрыва связи с RabbitMQ.
+
+    До десяти секунд отправляет пробные запросы о праве чтения пространства
+    и ищет в журнале ошибку с request_id одной из этих попыток.
+    """
     deadline = time.monotonic() + 10
     attempts: set[str] = set()
     while time.monotonic() < deadline:
         body = decision_request(actor, actions.READ, fields.ResourceType.SPACE, shared)
-        client.check_single_action(actor, body).raise_for_status()
+        client.check(actor, body).raise_for_status()
         attempts.add(body[fields.REQUEST_ID_FIELD])
         if any(
             "decision audit delivery failed" in line

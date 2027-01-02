@@ -1,4 +1,4 @@
-"""Решения для пространств, включая неполную и противоречивую классификацию."""
+"""Проверки прав на пространства с известным, отсутствующим или противоречивым типом."""
 
 from uuid import uuid4
 
@@ -24,9 +24,13 @@ def test_existing_space(  # noqa: WPS211,WPS210 — сценарий и отде
     role: Role,
     allowed_roles: tuple[Role, ...],
 ) -> None:
-    """Проверяет чтение, переименование и удаление пространства от имени каждой роли.
-    Права зависят от сохранённого типа. Для неизвестного объекта или графа
-    с отсутствующей либо противоречивой отметкой типа ожидается отказ.
+    """Проверяет права на чтение, переименование и удаление пространства для каждой роли.
+
+    Сервис возвращает HTTP 200 OK. Все участники общего пространства получают allow на чтение,
+    но только владелец может переименовать или удалить пространство. Личное пространство
+    может читать и переименовывать только владелец, удалить его не может никто.
+    Во всех остальных случаях ожидается deny, в том числе для неизвестного пространства
+    или при отсутствии однозначного типа.
     """
     actor = actors[role]
     object_id = spaces.get(kind) or str(uuid4())
@@ -45,7 +49,7 @@ def test_existing_space(  # noqa: WPS211,WPS210 — сценарий и отде
         else (DecisionReasonCode.ALLOWED_VIA_FGA_RELATION,)
     )
     assert_decision(
-        decisions.check_single_action(actor, body),
+        decisions.check(actor, body),
         body,
         allowed,
         *(codes if allowed else (DecisionReasonCode.DENIED_BY_FGA_RELATION,)),
@@ -61,8 +65,9 @@ def test_create_space(
 ) -> None:
     """Проверяет право зарегистрированного пользователя создать общее или личное пространство.
 
-    Общее пространство может создать пользователь с любой ролью. Создание личного пространства
-    разрешается только при отсутствии у пользователя отметки о ранее созданном личном пространстве.
+    Для общего пространства при любой роли ожидается HTTP 200 OK с allow. Для личного
+    пространства при том же статусе ожидается allow, если у пользователя ещё нет
+    отношения has_personal_space, и deny, если оно уже есть.
     """
     actor = actors[creation.role]
     body = decision_request(
@@ -73,7 +78,7 @@ def test_create_space(
         resource_attributes={fields.SPACE_TYPE_FIELD: creation.kind},
     )
     assert_decision(
-        decisions.check_single_action(actor, body),
+        decisions.check(actor, body),
         body,
         creation.allowed,
         creation.reason,
@@ -90,10 +95,11 @@ def test_space_field_policy(  # noqa: WPS211 — матрица масок на 
     mask: list[str],
     allowed: bool,
 ) -> None:
-    """Проверяет, какие поля владелец может изменить у общего и личного пространства.
+    """Проверяет право владельца редактировать поля общего и личного пространства.
 
-    Владелец может переименовать пространство, даже если имя указано в маске дважды. При попытке
-    изменить защищённое или неизвестное поле сервис отклоняет всю маску и перечисляет запрещённые поля.
+    Для маски с полем name ожидается HTTP 200 OK с allow, даже если имя указано дважды.
+    Защищённое или неизвестное поле даёт HTTP 200 OK с deny для всей маски. В объяснении
+    должны быть перечислены запрещённые поля без повторов.
     """
     actor = actors[Role.OWNER]
     body = decision_request(
@@ -104,4 +110,4 @@ def test_space_field_policy(  # noqa: WPS211 — матрица масок на 
         action_attributes={fields.FIELD_MASK_FIELD: mask},
     )
     forbidden = [] if allowed else [name for name in mask if name != fields.NAME_FIELD]
-    assert_mask(decisions.check_single_action(actor, body), body, mask, forbidden)
+    assert_mask(decisions.check(actor, body), body, mask, forbidden)

@@ -1,21 +1,20 @@
-"""Сопоставление локальных структурированных событий процесса auth-service с HTTP и историей решений."""
+"""Проверки локального журнала аудита auth-service по запросам и ответам сервиса."""
 
 import re
 import shlex
 import socket
 from collections.abc import Iterable
 from datetime import datetime
-from typing import Any
 
 import pytest
 
 from parameters.auth_service.decision_history import Operation
 from parameters.auth_service.wire_decisions import PRIVATE_VALUE
 from src.common import fields
+from src.models.decision import DecisionPayload as Payload
 from tests.fixtures.service_log import ServiceLog
 
-type Payload = dict[str, Any]
-MODEL_ID = "authorization_model_id"
+OUTCOME = "decision"
 
 
 def log_fields(tokens: Iterable[str], separator: str) -> dict[str, str]:
@@ -52,7 +51,11 @@ def completed_contexts(
 
 
 def completed_context(event: dict[str, str]) -> dict[str, str]:
-    """Разбирает поле context в формате map[...] текстового обработчика Go slog для тестовых операций."""
+    """Проверяет событие о завершении одиночной проверки и возвращает его контекст.
+
+    Из текстовой записи Go slog извлекает поля запроса и единственного действия
+    в общий словарь. Проверяет этап завершения и счётчики решений.
+    """
     assert (event["service_name"], event["operation"], event["status"]) == (
         "auth-service",
         "check_decision",
@@ -61,42 +64,61 @@ def completed_context(event: dict[str, str]) -> dict[str, str]:
     assert (event["kind"], event["level"]) == ("domain", "info")
     raw = event["context"]
     assert raw.startswith("map[") and raw.endswith("]")
-    # Текстовый map Go не экранирует значения. Для сравниваемых скалярных полей
-    # пробел разделяет пары. Свободный текст требует структурированного формата.
-    tokens = raw[4:-1].split()
+    # Go slog разделяет поля пробелами без кавычек. Такой разбор подходит
+    # только для значений без пробелов, например UUID и имён отношений.
+    # В checks одно действие, поэтому его поля можно разобрать вместе с полями запроса.
+    flattened = re.sub(r"checks:\[map\[([^\[\]]+)\]\]", r"\1", raw[4:-1])
+    tokens = flattened.split()
     if any(":" not in token for token in tokens):
         pytest.fail("Неоднозначное значение с пробелом в текстовом контексте аудита")
     context = log_fields(tokens, ":")
     assert context["stage"] == "completed"
+    assert_single_counts(context)
     return context
+
+
+def assert_single_counts(context: dict[str, str]) -> None:
+    """Проверяет счётчики аудита для единственной проверки с check_id one.
+
+    При allow ожидает одно разрешение и ноль отказов, при deny — ноль разрешений
+    и один отказ.
+    """
+    assert context["checks_count"] == "1" and context[fields.CHECK_ID_FIELD] == "one"
+    assert context["allowed_count"] == str(int(context[OUTCOME] == "allow"))
+    assert context["denied_count"] == str(int(context[OUTCOME] == "deny"))
 
 
 def assert_operation_context(
     ctx: dict[str, str], decision: Payload, body: Payload, case: Operation
 ) -> None:
-    """Сверяет данные события с запросом, ожидаемой операцией и фактическим HTTP-ответом."""
-    meta = decision["meta"]
-    resource = body["resource"]
-    attrs = resource["attributes"]
-    target = attrs.get("space_id") or resource["id"]
+    """Сверяет действие и ресурс в журнале с запросом, а решение и версии политик — с ответом.
+
+    Для создания заметки и смены роли проверяет отношение на родительском пространстве.
+    При создании общего пространства ожидает <nil> в полях объекта и отношения OpenFGA.
+    Для смены роли также сверяет участника, назначаемую роль и признак владения.
+    """
+    meta = decision[fields.META_FIELD]
+    resource = body[fields.CHECKS_FIELD][0][fields.RESOURCE_FIELD]
+    target = resource["attributes"].get("space_id") or resource["id"]
     expected = {
         "caller": "bot",
         "subject": meta["subject"],
         "action": case.action,
-        "resource": meta["resource"],
+        "resource": "{type}:{id}".format_map(resource),
         "checked_object": f"space:{target}" if case.relation else "<nil>",
         "checked_relation": case.relation or "<nil>",
-        "decision": decision["result"],
+        "decision": decision[fields.RESULTS_FIELD][0][fields.RESULT_FIELD],
         fields.DECISION_ID_FIELD: decision[fields.DECISION_ID_FIELD],
-        "policy_version": meta["policy_version"],
-        MODEL_ID: meta[MODEL_ID],
+        "policy_version": meta[fields.POLICY_VERSION_FIELD],
+        "authorization_model_id": meta[fields.AUTHORIZATION_MODEL_ID_FIELD],
     }
     if case.action == "create" and case.kind == "space":
-        expected["space_type"] = attrs["space_type"]
+        expected["space_type"] = resource["attributes"]["space_type"]
     if case.kind == "member":
+        action = body[fields.CHECKS_FIELD][0][fields.ACTION_FIELD]
         expected.update(
             target_user_id=resource["id"],
-            role=body["action"]["attributes"]["role"],
+            role=action["attributes"]["role"],
             target_is_owner="false",
         )
     assert {key: ctx[key] for key in expected} == expected
@@ -122,11 +144,19 @@ def completed_for_decision(
 def assert_logged_replay(
     log: ServiceLog, responses: tuple[Payload, Payload], token: str
 ) -> None:
-    """Требует ровно два события с общим request_id и разными decision_id, по одному для каждого HTTP-ответа."""
+    """Проверяет два события аудита для повторных запросов с одним request_id.
+
+    Сверяет решения и их decision_id с HTTP-ответами в порядке отправки запросов.
+    У двух попыток должны быть разные decision_id.
+    """
     first, second = responses
     assert first[fields.DECISION_ID_FIELD] != second[fields.DECISION_ID_FIELD]
     contexts = completed_contexts(log, first[fields.REQUEST_ID_FIELD], token, count=2)
     actual = [(ctx[fields.DECISION_ID_FIELD], ctx["decision"]) for ctx in contexts]
     assert actual == [
-        (resp[fields.DECISION_ID_FIELD], resp["result"]) for resp in responses
+        (
+            resp[fields.DECISION_ID_FIELD],
+            resp[fields.RESULTS_FIELD][0][fields.RESULT_FIELD],
+        )
+        for resp in responses
     ]

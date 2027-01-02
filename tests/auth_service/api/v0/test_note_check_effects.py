@@ -1,4 +1,4 @@
-"""Проверка полномочий на update сохраняет решение и оставляет бизнес-данные заметки неизменными."""
+"""Проверка неизменности данных и связей заметки при запросе права на редактирование."""
 
 import httpx
 
@@ -29,9 +29,10 @@ def test_check_leaves_note_unchanged(
     postgres_client: PostgresClient,
     decisions: DecisionClient,
 ) -> None:
-    """Проверяет, что разрешение на изменение заголовка заметки само по себе не изменяет заметку.
+    """Проверяет, что запрос права изменить заголовок заметки оставляет заметку без изменений.
 
-    Владелец получает разрешение, а все поля сохранённой заметки и её связи в OpenFGA остаются прежними.
+    Владелец получает HTTP 200 OK с allow. Все поля заметки в PostgreSQL и её связи
+    в OpenFGA должны совпасть со значениями до запроса.
     """
     owner = actors[Role.OWNER]
     body = decision_request(
@@ -43,7 +44,7 @@ def test_check_leaves_note_unchanged(
     )
     before = note_state(postgres_client, openfga, stored_note)
     assert_decision(
-        decisions.check_single_action(owner, body),
+        decisions.check(owner, body),
         body,
         True,
         DecisionReasonCode.ALLOWED_VIA_FGA_RELATION,

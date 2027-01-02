@@ -1,4 +1,4 @@
-"""Ожидаемые полномочия для изменения ролей в пространствах."""
+"""Права на добавление участников, смену ролей и удаление участников пространства."""
 
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -75,11 +75,11 @@ def membership_cases() -> Iterator[Membership]:
             yield Membership(kind, caller, target, *change, can_manage)
 
 
-ROLE_REQUIRED = (
-    "action.attributes.role must be viewer, editor or admin for member add/edit"
+ROLE_REQUIRED = "checks[0].action.attributes.role must be viewer, editor or admin for member add/edit"
+ROLE_UNEXPECTED = (
+    "checks[0].action.attributes.role is only supported for member add/edit"
 )
-ROLE_UNEXPECTED = "action.attributes.role is only supported for member add/edit"
-MASK_UNEXPECTED = "action.attributes.field_mask is only supported for update"
+MASK_UNEXPECTED = "checks[0].action.attributes.field_mask is only supported for update"
 
 INVALID_MEMBERSHIP_CASES = (
     pytest.param(decision_params.ADD, {}, ROLE_REQUIRED, id="add-missing"),
@@ -109,14 +109,15 @@ INVALID_MEMBERSHIP_CASES = (
         id="add-with-mask",
     ),
 )
-"""Проверка атрибутов действия при управлении составом от имени владельца.
+"""Владелец общего пространства проверяет права в отношении зрителя.
+Ожидаются HTTP 400 Bad Request с кодом invalid_request и событие аудита об ошибке
+на этапе validate_request.
 
-- Добавление участника без role: 400 Bad Request.
-- Смена роли без role: 400 Bad Request.
-- Попытка назначить owner при добавлении: 400 Bad Request.
-- Попытка назначить неизвестную роль при редактировании: 400 Bad Request.
-- При удалении передан role=viewer: 400 Bad Request.
-- При добавлении с role=admin также передан field_mask: 400 Bad Request.
+- Ошибка checks[0].action.attributes.role возникает, если роль пропущена при
+  добавлении или смене роли, указана как owner при добавлении или неизвестна при
+  смене роли. При удалении участника даже допустимая роль viewer запрещена.
+- Ошибка checks[0].action.attributes.field_mask возникает при добавлении
+  участника с ролью admin и маской полей.
 
-Ответ содержит только invalid_request, точное описание нарушенного ограничения и request_id попытки.
+В ответе ожидаются request_id и точный текст ошибки без decision_id.
 """

@@ -1,4 +1,4 @@
-"""Контракт допустимых действий и атрибутов для решения."""
+"""Проверки допустимых действий, атрибутов запроса и параметров выдачи причин решений."""
 
 from typing import Any
 from uuid import uuid4
@@ -51,10 +51,10 @@ def test_unsupported_action(
     decisions: DecisionClient,
     auth_service_error_messages_from_rabbitmq: QueueMessage,
 ) -> None:
-    """Проверяет отказ при действии, которое не поддерживается для выбранного типа ресурса.
+    """Проверяет отклонение запроса владельца с действием, недопустимым для типа ресурса.
 
-    Сервис возвращает 400 Bad Request, указывает несовместимость действия с типом ресурса и публикует
-    событие об ошибке валидации с идентификатором этой попытки.
+    Для каждой несовместимой пары ожидается HTTP 400 Bad Request с указанием
+    checks[0].action.name и событие ошибки в RabbitMQ с тем же request_id.
     """
     actor = actors[Role.OWNER]
     attrs = (
@@ -74,9 +74,9 @@ def test_unsupported_action(
         resource_attributes=parent,
     )
     assert_invalid(
-        decisions.check_single_action(actor, body),
+        decisions.check(actor, body),
         body[fields.REQUEST_ID_FIELD],
-        "action.name is not supported for resource.type",
+        "checks[0].action.name is not supported for resource.type",
         auth_service_error_messages_from_rabbitmq,
     )
 
@@ -96,10 +96,11 @@ def test_attributes_belong_to_operation(  # noqa: WPS211 — запрос, ож�
     stage: str,
     auth_service_error_messages_from_rabbitmq: QueueMessage,
 ) -> None:
-    """Проверяет обязательные и недопустимые атрибуты при запросе решения для разных операций.
+    """Проверяет, что сервис отклоняет запрос владельца с недопустимыми атрибутами действия или ресурса.
 
-    Если атрибут пропущен, имеет неверное значение или относится к другой операции, сервис возвращает
-    400 Bad Request с указанием ограничения. В аудите отражается этап, на котором обнаружена ошибка.
+    Если атрибут пропущен, имеет неверное значение или относится к другой операции,
+    ожидается HTTP 400 Bad Request с точным путём ошибки. В событии RabbitMQ
+    проверяется этап разбора JSON или проверки операции в зависимости от нарушения.
     """
     actor = actors[Role.OWNER]
     body = decision_request(
@@ -111,7 +112,7 @@ def test_attributes_belong_to_operation(  # noqa: WPS211 — запрос, ож�
         resource_attributes=resource_attrs,
     )
     assert_invalid(
-        decisions.check_single_action(actor, body),
+        decisions.check(actor, body),
         body[fields.REQUEST_ID_FIELD],
         expected_message,
         auth_service_error_messages_from_rabbitmq,
@@ -124,10 +125,11 @@ def test_relation_denial_precedes_field_policy(
     spaces: dict[str, str],
     decisions: DecisionClient,
 ) -> None:
-    """Проверяет, какая причина отказа возвращается зрителю при попытке изменить владельца общего пространства.
+    """Проверяет причину отказа зрителю в праве изменить поле owner_id общего пространства.
 
-    Зритель не имеет права обновлять пространство. Сервис возвращает deny по отношению OpenFGA,
-    даже если запрошенная маска сама содержит запрещённое поле owner_id.
+    Маска корректна по форме, но поле запрещено политикой Casbin. У зрителя нет
+    права редактировать пространство, поэтому ожидается HTTP 200 OK с deny
+    и единственной причиной denied_by_fga_relation.
     """
     viewer = actors[Role.VIEWER]
     body = decision_request(
@@ -138,7 +140,7 @@ def test_relation_denial_precedes_field_policy(
         action_attributes={fields.FIELD_MASK_FIELD: ["owner_id"]},
     )
     assert_decision(
-        decisions.check_single_action(viewer, body),
+        decisions.check(viewer, body),
         body,
         False,
         DecisionReasonCode.DENIED_BY_FGA_RELATION,
@@ -152,10 +154,11 @@ def test_decision_options(
     actors: dict[Role, Actor],
     decisions: DecisionClient,
 ) -> None:
-    """Проверяет, как параметры ответа влияют на объяснение разрешённого создания общего пространства.
+    """Проверяет, как параметры запроса влияют на объяснение права редактора создать общее пространство.
 
-    При higher_consistency с отключённым include_reasons объяснения нет. При minimize_latency с включённым
-    include_reasons решение указывает, что создание разрешено зарегистрированному пользователю.
+    В обоих случаях зарегистрированный пользователь получает HTTP 200 OK с allow.
+    При higher_consistency и include_reasons=false массив причин пуст.
+    При minimize_latency и include_reasons=true ожидается allowed_for_registered_user.
     """
     actor = actors[Role.EDITOR]
     body = decision_request(
@@ -166,4 +169,4 @@ def test_decision_options(
         resource_attributes={fields.SPACE_TYPE_FIELD: SpaceType.SHARED},
     )
     body[fields.OPTIONS_FIELD] = options
-    assert_decision(decisions.check_single_action(actor, body), body, True, *codes)
+    assert_decision(decisions.check(actor, body), body, True, *codes)

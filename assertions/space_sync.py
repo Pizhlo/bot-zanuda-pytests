@@ -1,4 +1,4 @@
-"""Проверки ответа и аудита конфликта синхронизации пространства."""
+"""Проверки прав на пространство и аудита конфликтов при синхронизации."""
 
 import json
 from typing import Any
@@ -82,8 +82,10 @@ def assert_conflict_cause(
 def assert_personal_slot(
     actor: Actor, decisions: DecisionClient, space_id: str, available: bool
 ) -> None:
-    """Проверяет через decisions/check право пользователя создать ещё одно личное пространство.
-    Сверяет причину, чтобы отличить занятую личную отметку от общего отказа в доступе.
+    """Проверяет через decisions/check право пользователя создать личное пространство.
+
+    Ожидает allow с причиной first_personal_space, если личного пространства ещё нет,
+    или deny с причиной personal_space_already_exists, если оно уже есть.
     """
     body = decision_request(
         actor,
@@ -97,13 +99,17 @@ def assert_personal_slot(
         if available
         else DecisionReasonCode.PERSONAL_SPACE_ALREADY_EXISTS
     )
-    assert_decision(decisions.check_single_action(actor, body), body, available, reason)
+    assert_decision(decisions.check(actor, body), body, available, reason)
 
 
 def assert_space_read(
     actor: Actor, decisions: DecisionClient, space_id: str, allowed: bool
 ) -> None:
-    """Запрашивает чтение кандидата после записи и проверяет сохранённое право владельца."""
+    """Запрашивает проверку права чтения пространства после попытки синхронизации.
+
+    Сверяет allow или deny и соответствующую причину OpenFGA с ожидаемым доступом
+    пользователя к указанному UUID.
+    """
     body = decision_request(
         actor, decision_params.READ, fields.ResourceType.SPACE, space_id
     )
@@ -112,4 +118,4 @@ def assert_space_read(
         if allowed
         else DecisionReasonCode.DENIED_BY_FGA_RELATION
     )
-    assert_decision(decisions.check_single_action(actor, body), body, allowed, reason)
+    assert_decision(decisions.check(actor, body), body, allowed, reason)

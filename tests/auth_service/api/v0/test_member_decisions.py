@@ -1,4 +1,4 @@
-"""Изменение состава и ролей участников через decisions/check."""
+"""Проверки прав на добавление и удаление участников пространства и смену их ролей."""
 
 from uuid import uuid4
 
@@ -33,11 +33,12 @@ def test_manage_membership(
     spaces: dict[str, str],
     decisions: DecisionClient,
 ) -> None:
-    """Проверяет, кто может добавить участника, сменить его роль или удалить его из пространства.
+    """Проверяет права на добавление участника, смену его роли и удаление из пространства.
 
-    В общем пространстве владелец и администратор могут управлять составом, в том числе администратор
-    может изменить собственную роль или удалить себя. Редактор, зритель и посторонний получают отказ.
-    В личном пространстве изменение состава запрещено всем, включая владельца.
+    Во всех случаях ожидается HTTP 200 OK. В общем пространстве владелец и администратор
+    получают allow для участников, кроме владельца. Администратор может сменить собственную роль
+    или удалить себя. Редактор, зритель и посторонний пользователь получают deny.
+    В личном пространстве всем возвращается deny, включая владельца.
     """
     actor = actors[case.caller]
     body = decision_request(
@@ -53,9 +54,7 @@ def test_manage_membership(
         if case.allowed
         else DecisionReasonCode.DENIED_BY_FGA_RELATION
     )
-    assert_decision(
-        decisions.check_single_action(actor, body), body, case.allowed, code
-    )
+    assert_decision(decisions.check(actor, body), body, case.allowed, code)
 
 
 @pytest.mark.parametrize("role", cases.MANAGERS)
@@ -67,10 +66,11 @@ def test_protected_space_owner(
     spaces: dict[str, str],
     decisions: DecisionClient,
 ) -> None:
-    """Проверяет, что владельцу и администратору запрещено менять членство владельца общего пространства.
+    """Проверяет защиту владельца общего пространства при запросах от него самого и администратора.
 
-    При добавлении, смене роли и удалении сервис возвращает deny с причиной protected_space_owner
-    и UUID защищённого владельца. При добавлении и смене роли запрет действует для любой назначаемой роли.
+    Для добавления владельца, смены его роли и удаления ожидается HTTP 200 OK с deny
+    и причиной protected_space_owner. Сообщение должно указывать UUID владельца
+    и пространства. Отказ действует для любой из назначаемых ролей.
     """
     actor = actors[role]
     owner = actors[Role.OWNER]
@@ -85,14 +85,14 @@ def test_protected_space_owner(
         resource_attributes={fields.SPACE_ID_FIELD: spaces[SpaceType.SHARED]},
     )
     response = assert_decision(
-        decisions.check_single_action(actor, body),
+        decisions.check(actor, body),
         body,
         False,
         DecisionReasonCode.PROTECTED_SPACE_OWNER,
     )
-    space_id = spaces[SpaceType.SHARED]
-    assert response["reasons"][0]["message"] == (
-        f"Membership of user:{owner.user_id} cannot be changed because they own space:{space_id}"
+    reasons = response[fields.RESULTS_FIELD][0][fields.REASONS_FIELD]
+    assert reasons[0]["message"] == (
+        f"Membership of user:{owner.user_id} cannot be changed because they own space:{spaces[SpaceType.SHARED]}"
     )
 
 
@@ -108,10 +108,11 @@ def test_membership_unknown_target(  # noqa: WPS211 — сценарий и фи
     spaces: dict[str, str],
     decisions: DecisionClient,
 ) -> None:
-    """Проверяет решение администратора об изменении членства пользователя с неизвестным UUID.
+    """Проверяет права администратора на добавление, смену роли и удаление участника с неизвестным UUID.
 
-    В общем пространстве добавление, смена роли и удаление разрешены. Существование цели проверяет бизнес-сервис.
-    Если неизвестно само пространство, его тип отсутствует или указан противоречиво, сервис отказывает.
+    В известном общем пространстве для всех трёх действий ожидается HTTP 200 OK с allow.
+    Если пространство неизвестно, его тип отсутствует или указаны оба типа,
+    ожидается HTTP 200 OK с deny.
     """
     actor = actors[Role.ADMIN]
     body = decision_request(
@@ -122,14 +123,14 @@ def test_membership_unknown_target(  # noqa: WPS211 — сценарий и фи
         action_attributes={fields.ROLE_FIELD: assigned} if assigned else {},
         resource_attributes={fields.SPACE_ID_FIELD: spaces.get(kind) or str(uuid4())},
     )
-    # Проверка полномочия администратора отделена от проверки существования пользователя бизнес-сервисом.
+    # Случайный UUID позволяет проверить полномочия администратора без регистрации участника.
     allowed = kind == SpaceType.SHARED
     code = (
         DecisionReasonCode.ALLOWED_VIA_FGA_RELATION
         if allowed
         else DecisionReasonCode.DENIED_BY_FGA_RELATION
     )
-    assert_decision(decisions.check_single_action(actor, body), body, allowed, code)
+    assert_decision(decisions.check(actor, body), body, allowed, code)
 
 
 @pytest.mark.parametrize(
@@ -144,10 +145,11 @@ def test_invalid_membership_attributes(  # noqa: WPS211 — входные да�
     decisions: DecisionClient,
     auth_service_error_messages_from_rabbitmq: QueueMessage,
 ) -> None:
-    """Проверяет, какие атрибуты допустимы при добавлении участника, смене роли и удалении.
+    """Проверяет, какие атрибуты владелец должен указать при управлении участниками общего пространства.
 
-    Сервис отклоняет пропущенную или недопустимую роль при добавлении и смене роли, роль при удалении
-    и лишнюю маску полей. Ответ 400 Bad Request указывает нарушенное ограничение, а аудит фиксирует отказ.
+    Для добавления зрителя и смены его роли нужна допустимая роль. При удалении роль запрещена.
+    Маска полей при добавлении недопустима. Ожидается HTTP 400 Bad Request с указанием
+    нарушения и событие RabbitMQ об ошибке на этапе validate_request.
     """
     actor = actors[Role.OWNER]
     body = decision_request(
@@ -158,7 +160,7 @@ def test_invalid_membership_attributes(  # noqa: WPS211 — входные да�
         action_attributes=attrs,
         resource_attributes={fields.SPACE_ID_FIELD: spaces[SpaceType.SHARED]},
     )
-    response = decisions.check_single_action(actor, body)
+    response = decisions.check(actor, body)
     assert_invalid_response(response, body[fields.REQUEST_ID_FIELD], expected_message)
 
     with auth_service_error_messages_from_rabbitmq as message:
@@ -179,9 +181,10 @@ def test_admin_manages_another_admin(
     peer_admin_space: str,
     decisions: DecisionClient,
 ) -> None:
-    """Проверяет, что администратор общего пространства может управлять членством другого администратора.
+    """Проверяет права администратора общего пространства в отношении другого администратора.
 
-    Добавление и смена роли разрешены для каждой назначаемой роли. Удаление разрешено без указания роли.
+    Оба пользователя имеют роль администратора в этом пространстве. Ожидается HTTP 200 OK
+    с allow для добавления и смены роли на любую допустимую, а также для удаления без роли.
     """
     actor = actors[Role.ADMIN]
     body = decision_request(
@@ -193,7 +196,7 @@ def test_admin_manages_another_admin(
         resource_attributes={fields.SPACE_ID_FIELD: peer_admin_space},
     )
     assert_decision(
-        decisions.check_single_action(actor, body),
+        decisions.check(actor, body),
         body,
         True,
         DecisionReasonCode.ALLOWED_VIA_FGA_RELATION,

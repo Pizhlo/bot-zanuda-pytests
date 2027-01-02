@@ -1,6 +1,5 @@
 """Повторный запрос после отзыва роли в OpenFGA."""
 
-from typing import Any
 from uuid import uuid4
 
 import httpx
@@ -8,7 +7,7 @@ import httpx
 from assertions.decision_log import assert_logged_replay
 from parameters.auth_service import decisions as actions
 from src.common import fields
-from src.models.decision import Actor, Role, decision_request
+from src.models.decision import Actor, DecisionPayload, Role, decision_request
 from src.storages.postgres_client import PostgresClient
 from tests.fixtures.decisions import DecisionClient
 from tests.fixtures.service_log import ServiceLog
@@ -39,27 +38,42 @@ def test_replay_after_revocation(
     assert_attempt_ids(postgres_client, first, second)
 
 
-def assert_revoked_result(body: dict[str, Any], second: dict[str, Any]) -> None:
-    """Сверяет текст отказа с ролью, отозванной между двумя попытками."""
-    resource = "space:{id}".format_map(body[fields.RESOURCE_FIELD])
+def assert_revoked_result(body: DecisionPayload, second: DecisionPayload) -> None:
+    """Проверяет точный текст отказа после отзыва роли зрителя.
+
+    Причина должна указывать отношение can_view, пространство и пользователя
+    из повторного запроса.
+    """
+    resource = "space:{id}".format_map(
+        body[fields.CHECKS_FIELD][0][fields.RESOURCE_FIELD]
+    )
     subject = "user:{id}".format_map(body[fields.SUBJECT_FIELD])
+    reasons = second[fields.RESULTS_FIELD][0][fields.REASONS_FIELD]
     assert (
-        second["reasons"][0]["message"]
+        reasons[0]["message"]
         == f'OpenFGA denied relation "can_view" on {resource} for {subject}'
     )
 
 
 def assert_attempt_ids(
-    postgres_client: PostgresClient, first: dict[str, Any], second: dict[str, Any]
+    postgres_client: PostgresClient, first: DecisionPayload, second: DecisionPayload
 ) -> None:
-    """Проверяет, что история содержит ровно две попытки с этим request_id."""
+    """Сверяет решения из двух HTTP-ответов с историей PostgreSQL по общему request_id.
+
+    Ожидает разные decision_id и для каждого из них проверяет сохранённый результат
+    первого действия.
+    """
     assert first[fields.DECISION_ID_FIELD] != second[fields.DECISION_ID_FIELD]
     rows = postgres_client.fetch_all(
-        "SELECT decision_id, result FROM auth.decisions WHERE request_id = %s",
+        "SELECT decision_id, checks->0->>'result' AS result FROM auth.decisions WHERE request_id = %s",
         (first[fields.REQUEST_ID_FIELD],),
     )
     stored = {str(row[fields.DECISION_ID_FIELD]): row["result"] for row in rows}
     assert stored == {
-        first[fields.DECISION_ID_FIELD]: first["result"],
-        second[fields.DECISION_ID_FIELD]: second["result"],
+        first[fields.DECISION_ID_FIELD]: first[fields.RESULTS_FIELD][0][
+            fields.RESULT_FIELD
+        ],
+        second[fields.DECISION_ID_FIELD]: second[fields.RESULTS_FIELD][0][
+            fields.RESULT_FIELD
+        ],
     }
